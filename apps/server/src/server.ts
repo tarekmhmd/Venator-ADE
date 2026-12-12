@@ -136,6 +136,7 @@ import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
+import * as InstalledChrome from "./preview/InstalledChrome.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -322,6 +323,9 @@ const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provideMerge(ManagedPolicy.layer),
   Layer.provideMerge(SqlitePersistence.layerConfig),
 );
+
+// The browser tools and Global Stop share one view of the agent's attachment to Chrome.
+const layerInstalledChrome = InstalledChrome.layer.pipe(Layer.provide(layerServerSettings));
 
 const layerNativeTelemetry = NativeTelemetryClient.layer.pipe(
   Layer.provide(ResourceMonitorBinary.layer),
@@ -1062,7 +1066,12 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+  Layer.provide(
+    Layer.mergeAll(
+      layerInstalledChrome,
+      ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate)),
+    ),
+  ),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
