@@ -33,7 +33,7 @@ export interface InstalledChromeStatus {
   readonly mode: InstalledChromeMode | null;
 }
 
-export class InstalledChromeUnavailableError extends Error {
+class InstalledChromeUnavailableError extends Error {
   override readonly name = "InstalledChromeUnavailableError";
 }
 
@@ -43,7 +43,7 @@ interface HostPaths {
   readonly homeDir: string;
 }
 
-export const DEVTOOLS_ACTIVE_PORT_FILE = "DevToolsActivePort";
+const DEVTOOLS_ACTIVE_PORT_FILE = "DevToolsActivePort";
 const CHROME_START_TIMEOUT_MS = 25_000;
 const PORT_PROBE_TIMEOUT_MS = 1_500;
 
@@ -128,7 +128,7 @@ const portIsOpen = (port: number) =>
   });
 
 /** The websocket address Chrome wrote for itself, if that Chrome is still listening. */
-export const liveDevToolsEndpoint = async (userDataDir: string | undefined) => {
+const liveDevToolsEndpoint = async (userDataDir: string | undefined) => {
   if (userDataDir === undefined) return undefined;
   const text = await NodeFSP.readFile(
     NodePath.join(userDataDir, DEVTOOLS_ACTIVE_PORT_FILE),
@@ -139,7 +139,7 @@ export const liveDevToolsEndpoint = async (userDataDir: string | undefined) => {
   return `ws://127.0.0.1:${parsed.port}${parsed.path}`;
 };
 
-export const findChromeExecutable = async (host: HostPaths) => {
+const findChromeExecutable = async (host: HostPaths) => {
   for (const candidate of chromeExecutableCandidates(host)) {
     if (
       await NodeFSP.stat(candidate).then(
@@ -153,7 +153,7 @@ export const findChromeExecutable = async (host: HostPaths) => {
 };
 
 /** Windows keeps each Chrome version in a folder beside chrome.exe; the newest is the installed one. */
-export const installedChromeVersion = async (executable: string) => {
+const installedChromeVersion = async (executable: string) => {
   const entries = await NodeFSP.readdir(NodePath.dirname(executable)).catch(() => []);
   const versions = entries.filter((entry) => /^\d+\.\d+\.\d+\.\d+$/.test(entry));
   return versions.toSorted((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0] ?? null;
@@ -196,7 +196,7 @@ const SETUP_HINT =
  * address, then the user's everyday profile when it allows debugging, then VENATOR's own Chrome
  * profile, started if needed. Nothing here reads cookies or passwords; it only finds a port.
  */
-export const connectInstalledChrome = async (
+const connectInstalledChrome = async (
   options: ConnectInstalledChromeOptions,
 ): Promise<InstalledChromeConnection> => {
   if (options.configuredEndpoint.trim() !== "") {
