@@ -1,123 +1,145 @@
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
+  <img src="assets/venator/venator-universal-1024.png" alt="VENATOR" width="88">
 </p>
 
-<h1 align="center">T3 Code</h1>
+<h1 align="center">VENATOR</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+<p align="center">Work with coding agents in chat, open the IDE beside a running task, and review what each agent did.</p>
 
 <p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
+  <a href="LICENSE"><img alt="Source license MIT" src="https://img.shields.io/badge/source-MIT-375a7f"></a>
+  <a href="package.json"><img alt="Node 26.14.0" src="https://img.shields.io/badge/Node-26.14.0-28744c"></a>
+  <a href="CONTRIBUTING.md"><img alt="Distribution from source" src="https://img.shields.io/badge/distribution-source-535b68"></a>
 </p>
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+**VENATOR is a local-first agent workspace for desktop and web.** It combines built-in Windows computer use, control of installed Google Chrome, guided onboarding and drag-and-drop thread groups. Open independent desktop windows for parallel work. Keep the chosen model, account and remaining usage visible while you work.
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+[Run from source](#run-from-source) · [Feature tour](#feature-tour) · [Architecture](docs/VENATOR.md) · [Permissions](#control-and-privacy) · [Contribute](CONTRIBUTING.md)
 
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+![VENATOR IDE showing an agent review, TypeScript editor, file tree, usage strip and integrated terminal](docs/assets/venator/ide.png)
 
-## What you get
+_An isolated Atlas project running in VENATOR. The screenshots below come from actual sessions. Solid bars conceal account and machine information._
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
+VENATOR is an unofficial derivative of [T3 Code](https://github.com/pingdotgg/t3code). T3 Tools, Inc. does not maintain, endorse or sponsor it. This branch is for source evaluation. No signed release is advertised.
 
-## Install
+## Feature tour
 
-### Desktop app
+### Start with the tools you choose
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
+Onboarding detects installed agents, offers project discovery and explains access before the first prompt. Usage history, desktop access and Chrome control are separate choices. Skip discovery to start with an empty workspace.
 
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
+![First-run agent setup with optional usage, computer use and Chrome switches](docs/assets/venator/onboarding.png)
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+### Move between chat, IDE and multiple windows
 
-### Command line
+Ask a question in chat. Open **Layout presets → Open IDE layout** to inspect code and run a terminal beside the conversation. Select **Back to chat layout** to restore the previous arrangement.
 
-This installs the `t3` command. Run `t3` to start the server and open the web app.
+![An agent responding with a release checklist in the main workspace](docs/assets/venator/workspace.png)
 
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
+On desktop, use **File → New Window** or **Ctrl+Alt+Shift+N** on Windows. The left rail opens a new window or focuses one already open. Windows share the environment. Opening another window does not isolate files or provider accounts.
+
+![The native Windows switcher listing two Electron windows on a new profile](docs/assets/venator/windows.jpg)
+
+### Organize threads and follow execution
+
+Create a group from the sidebar, select conversations or drag a thread onto a group heading. The example shows **Release review** after a second thread was dropped into it. On the right, **Activity** shows the file read and Node assertion from the latest task. Import threads from supported session sources without starting over.
+
+![Grouped threads beside Activity with tool calls and a changed file](docs/assets/venator/grouping.png)
+
+### Delegate a review
+
+A parent agent can assign a scoped task to a child. Open **Subagents** to check its state and inspect the result in context. In this example a reviewer suggested testing an interrupted map download.
+
+![Completed child task in the Subagents panel](docs/assets/venator/subagents.png)
+
+<details>
+<summary>See the review in the parent conversation</summary>
+
+![Completed review and previous agent history](docs/assets/venator/review.png)
+
+</details>
+
+### Understand usage by provider and account
+
+The usage strip shows provider limits below the composer. Switch between **Used** and **Left**, or open **Detailed** for reset times. The model picker and account rows distinguish provider instances when identity data is available. Shared transcript sources can make attribution approximate.
+
+| Compact limits                                               | Detailed limits                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| ![Session and weekly limits](docs/assets/venator/limits.png) | ![Detailed limits with reset times and redacted identity](docs/assets/venator/detailed.png) |
+
+**Usage → Tokens** breaks down input, output and caching over time. **Cost** gives an API-equivalent estimate. The example uses one isolated demo session. It is neither a benchmark nor an invoice.
+
+![Token history and model breakdown for the demo](docs/assets/venator/history.png)
+
+<details>
+<summary>View the cost breakdown and provider consent dialog</summary>
+
+![API-equivalent cost estimate for the same session](docs/assets/venator/cost.png)
+
+![Usage access choices before session scanning](docs/assets/venator/usage.png)
+
+</details>
+
+## Control and privacy
+
+**Check the permission selector before sending a prompt.** New threads can start in Full access. Choose Supervised for work that needs review. Desktop and Chrome access start off and have their own controls.
+
+| Capability               | How it works                                                                                                                                                                                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in computer use    | On Windows, enable **Agent desktop control** in Settings → Devices. Review the app allowlist, sensitive targets, desktop level and screenshot consent. The integration uses a separately provisioned Windows-MCP bridge.                                                         |
+| Installed Chrome         | Enable **Control installed Google Chrome** to make the Chrome profile available to agent browser tools. Use a dedicated profile for repeat visits. Chrome can keep sign-ins across restarts. The embedded browser has separate storage. [Setup and caveats](docs/user/chrome.md) |
+| Delegation and approvals | Desktop level and screenshot consent follow the nearest non-subagent ancestor. Approvals and audit entries identify the acting child. Use Global Stop to interrupt work and inspect the resulting state.                                                                         |
+| History and privacy      | The local desktop audit store links records by hash. The Activity panel summarizes the latest turn. Provider calls, browser actions and optional usage scans have distinct data boundaries. [Privacy](docs/user/privacy.md)                                                      |
+
+![Device settings with desktop and Chrome controls off, app allowlist and sensitive targets](docs/assets/venator/devices.png)
+
+## Run from source
+
+Use Git, **Node.js 26.14.0** and **pnpm 12.26.0**. Windows x64 is the desktop target exercised here. Use a short checkout path on Windows. The first install needs network access. A supported provider login is needed to run an agent. Desktop control also needs uv and Git for the pinned bridge. Installed Chrome is optional.
+
+```sh
+git clone --branch venator/standalone https://github.com/tarekmhmd/Venator-AGE.git
+cd Venator-AGE
+pnpm install --frozen-lockfile
+pnpm exec vp run build:desktop
+node apps/server/dist/bin.mjs --host 127.0.0.1 --base-dir ../venator-demo-data --no-browser
 ```
 
-On Windows, in PowerShell:
+Open the one-time pairing URL printed by the server. Keep it private. Use a data directory outside the checkout for ongoing work. To run the Electron application instead, stop the demo server and run the following from the repository root.
 
-```powershell
-irm https://t3.codes/install.ps1 | iex
+```sh
+pnpm exec vp run start:desktop
 ```
 
-To try it once without an install, run `npx t3@latest`.
+1. Choose an installed agent or start without one. Sign in through the provider's supported flow.
+2. Add a disposable project. Confirm the model, account and permission mode.
+3. Ask the agent to explain one file without editing it. Inspect **Activity**, then try the IDE preset.
+4. Open **Usage** only if you want to authorize reading provider history. Review which sources are enabled.
 
-### Phone
+### Configuration and troubleshooting
 
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
+- Local startup needs no cloud configuration. See [.env.example](.env.example). Set `VENATOR_HOME` for desktop data or use the explicit server `--base-dir`. Legacy `T3CODE_*` settings remain for compatibility.
+- Product analytics are off by default. [Diagnostics](docs/user/telemetry.md) documents separate controls. Keep provider keys in supported credential stores.
+- If the browser asks to pair again, use a fresh URL for the same server and port. If usage looks empty, check source permissions, date range and account selection.
+- For a missing Chrome profile, verify the switch and installation. For Windows control, check uv availability and first-run connectivity. Avoid granting broad access to work around a failed operation.
 
-### Sign in to an agent
+### Develop and verify
 
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
+```sh
+pnpm exec vp run dev
+pnpm exec vp run icons:check:venator
+pnpm exec vp run typecheck
+pnpm exec vp run lint
+pnpm exec vp test run scripts/build-desktop-artifact.test.ts
+pnpm exec vp run check:changed ef66eab8
+```
 
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+Run development and validation commands separately. The final example compares the standalone work with its starting revision and needs that history. See [contributing](CONTRIBUTING.md) and [implementation notes](docs/VENATOR.md).
 
-## "Wait, what are you selling me?"
+### Scope and limitations
 
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+The inherited Node server coordinates provider adapters, thread state and client updates. VENATOR extends that foundation with desktop policy, installed Chrome, account-aware usage, window management and workspace controls. Some adapters rely on external CLIs or services. The Windows installer, macOS, Linux distribution, hosted relay and mobile store builds need separate validation. Legacy identifiers and some upstream UI text remain. Windows symlink tests require suitable filesystem privileges.
 
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
+### License and acknowledgments
 
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+The [MIT source license](LICENSE) preserves the original copyright of T3 Tools, Inc. and the project's history. See the [upstream trademark policy](TRADEMARK.md). Before distributing a binary, review [third-party notices](third-party-licenses.config.json), bundled libraries, fonts and provider SDK terms. The source license does not grant rights to upstream marks or third-party services.
