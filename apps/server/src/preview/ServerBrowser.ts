@@ -10,6 +10,8 @@ import {
   FILL_PREVIEW_VIEWPORT,
   findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
+  INSTALLED_CHROME_BROWSER_PROFILE,
+  INSTALLED_CHROME_BROWSER_PROFILE_ID,
   isBuiltInBrowserProfileId,
   resolveBrowserProfiles,
   type PreviewReportProfilesInput,
@@ -90,6 +92,7 @@ import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
+import * as InstalledChrome from "./InstalledChrome.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
@@ -507,6 +510,8 @@ interface ServerTab {
   readonly onFileChooser: (chooser: FileChooser) => void;
 
   readonly isolatedContext: boolean;
+  /** A tab in the user's installed Chrome. Its window, profile and settings are theirs, so none is emulated. */
+  readonly external: boolean;
 
   readonly desktop: { readonly close: () => Promise<void> } | null;
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
@@ -756,6 +761,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+  const installedChrome = yield* InstalledChrome.InstalledChrome;
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -789,6 +795,10 @@ const make = Effect.gen(function* () {
     idleBrowserMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
     chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
+    installedChrome: {
+      connect: () => installedChrome.connect(),
+      attached: (attachment) => runFork(installedChrome.attached(attachment)),
+    },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
     launcher: async (executable) => {
       const launch = await runPromise(
@@ -1153,7 +1163,7 @@ const make = Effect.gen(function* () {
   };
 
   const applyZoom = async (tab: ServerTab) => {
-    if (tab.desktop) return;
+    if (tab.desktop || tab.external) return;
     const size = tab.page.viewportSize();
     if (!size) return;
     if (tab.zoomFactor === 1) {
@@ -1199,6 +1209,8 @@ const make = Effect.gen(function* () {
       offerViewerSize(tab, setting._tag === "fill" ? (latest ?? null) : null);
       return;
     }
+    // The user's Chrome window keeps its own size.
+    if (tab.external) return;
     const size = fixedViewportSize(setting) ?? latest ?? UNATTACHED_FILL_VIEWPORT;
     await tab.page.setViewportSize({ width: size.width, height: size.height });
     await applyZoom(tab);
@@ -1212,7 +1224,7 @@ const make = Effect.gen(function* () {
       await tab.page.emulateMedia({ colorScheme: colorScheme === "system" ? null : colorScheme });
     }
     const zoomFactor = snapshot.zoomFactor ?? 1;
-    if (zoomFactor !== tab.zoomFactor && !tab.desktop) {
+    if (zoomFactor !== tab.zoomFactor && !tab.desktop && !tab.external) {
       tab.zoomFactor = zoomFactor;
       await applyZoom(tab);
       await broadcastViewport(tab);
@@ -1386,6 +1398,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore),
       );
     }
+    const external = snapshot.profileId === INSTALLED_CHROME_BROWSER_PROFILE_ID;
     const isolatedContext =
       adopted === undefined &&
       desktop === null &&
@@ -1400,7 +1413,7 @@ const make = Effect.gen(function* () {
       ));
     if (isolatedContext) opened.push(() => context.close());
     if (adopted?.page.isClosed()) throw new Error("The popup closed before it opened.");
-    if (!desktop) await prepareContext(context);
+    if (!desktop && !external) await prepareContext(context);
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
     const cdp = await context.newCDPSession(page);
@@ -1434,6 +1447,7 @@ const make = Effect.gen(function* () {
           .catch(constVoid);
       },
       isolatedContext,
+      external,
       desktop: desktop === null ? null : { close: desktop.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
@@ -1479,17 +1493,17 @@ const make = Effect.gen(function* () {
       captureLock: Promise.resolve(),
       capturing: 0,
     };
-    if (!desktop)
+    if (!desktop && !external)
       cdp.on("Fetch.authRequired", (event) =>
         requestAuth(tab, event.requestId, event.authChallenge),
       );
-    // Desktop tabs keep the desktop shell's own handling of HTTP auth.
-    await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
+    // Desktop and installed-Chrome tabs keep their browser's own handling of HTTP auth.
+    await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop && !external });
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, host);
-    if (!desktop) await recordCopies(cdp);
-    if (!desktop) {
+    if (!desktop && !external) await presentAsChrome(cdp, host);
+    if (!desktop && !external) await recordCopies(cdp);
+    if (!desktop && !external) {
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
     await applyRendering(tab, snapshot);
@@ -2347,8 +2361,14 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const profileStatus = () => {
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
+  // Agents see the installed Chrome as one more profile, only while Settings lets them use it.
+  const agentProfiles = (chromeEnabled: boolean) => [
+    ...(reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES),
+    ...(chromeEnabled ? [INSTALLED_CHROME_BROWSER_PROFILE] : []),
+  ];
+
+  const profileStatus = (chromeEnabled: boolean) => {
+    const profiles = agentProfiles(chromeEnabled);
     return {
       profiles: profiles.map((profile) => ({
         id: profile.id,
@@ -2359,10 +2379,24 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const resolveOpenProfile = (requested: string | undefined): string | undefined => {
+  const resolveOpenProfile = (
+    requested: string | undefined,
+    chromeEnabled: boolean,
+  ): string | undefined => {
     if (requested === undefined) return reportedProfiles?.defaultProfileId;
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
     const wanted = requested.toLowerCase();
+    if (
+      wanted === INSTALLED_CHROME_BROWSER_PROFILE_ID ||
+      wanted === INSTALLED_CHROME_BROWSER_PROFILE.name.toLowerCase()
+    ) {
+      if (chromeEnabled) return INSTALLED_CHROME_BROWSER_PROFILE_ID;
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationUnknownProfileError",
+        message:
+          "Controlling the installed Google Chrome is turned off. Ask the user to turn on Chrome control in Settings > Integrations, then open the tab again.",
+      });
+    }
+    const profiles = agentProfiles(chromeEnabled);
     const match =
       findBrowserProfile(profiles, requested) ??
       profiles.find((profile) => profile.name.toLowerCase() === wanted);
@@ -2422,6 +2456,7 @@ const make = Effect.gen(function* () {
     tab: ServerTab | undefined,
     agentSessionId?: string,
   ): Promise<PreviewAutomationStatus> => {
+    const chromeEnabled = await runPromise(installedChrome.enabled);
     if (!tab) {
       return {
         available: true,
@@ -2430,7 +2465,7 @@ const make = Effect.gen(function* () {
         url: null,
         title: null,
         loading: false,
-        ...profileStatus(),
+        ...profileStatus(chromeEnabled),
       };
     }
     const loadError = loadErrorOf(tab);
@@ -2480,7 +2515,7 @@ const make = Effect.gen(function* () {
           visible: isVisible(candidate),
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
-      ...profileStatus(),
+      ...profileStatus(chromeEnabled),
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
         fileName,
         path,
@@ -2924,6 +2959,17 @@ const make = Effect.gen(function* () {
         message: "No server preview tab is open for this thread. Call preview_open first.",
       });
     }
+    // Turning Chrome control off cuts agents off from tabs they already have there.
+    if (
+      tab.external &&
+      request.operation !== "close" &&
+      !(await runPromise(installedChrome.enabled))
+    )
+      throw new ServerBrowserPage.ServerBrowserOperationError({
+        tag: "PreviewAutomationUnknownProfileError",
+        message:
+          "Controlling the installed Google Chrome is turned off. Ask the user to turn on Chrome control in Settings > Integrations.",
+      });
     if (!READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(request.agentSessionId))
       throw new BrowserControlInterrupted({
         message:
@@ -3008,7 +3054,9 @@ const make = Effect.gen(function* () {
             ? found
             : undefined;
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
-        const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
+        const profileId = existing
+          ? undefined
+          : resolveOpenProfile(open.profileId, await runPromise(installedChrome.enabled));
         if (!existing) closeIdleAgentTabs();
         const tab =
           existing ??
@@ -3219,6 +3267,13 @@ const make = Effect.gen(function* () {
         return statusWithTitle(tab, request.agentSessionId);
       }
       case "resize": {
+        if (tab.external) {
+          throw new ServerBrowserPage.ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message:
+              "A tab in the installed Chrome cannot be resized: its window is the user's own. Open a tab in the embedded browser to test other screen sizes.",
+          });
+        }
         const setting = resolvePreviewViewport(input as PreviewAutomationResizeInput);
         const from = fixedViewportSize(tab.setting);
         const to = fixedViewportSize(setting);
@@ -3640,6 +3695,7 @@ const make = Effect.gen(function* () {
           offerViewerSize(tab, { width, height });
           return;
         }
+        if (tab.external) return;
         const current = tab.page.viewportSize();
         if (current?.width === width && current.height === height) return;
         await tab.page.setViewportSize({ width, height });
