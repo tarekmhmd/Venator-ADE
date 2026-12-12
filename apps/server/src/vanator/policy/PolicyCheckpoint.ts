@@ -37,6 +37,8 @@ export interface AuthorizeForceAsk {
 
 export interface AuthorizeInput {
   readonly threadId: ThreadId;
+  /** Whose permission level and screenshot consent apply: a subagent answers to its parent. */
+  readonly policyThreadId?: ThreadId;
   readonly runId: RunId;
   readonly nodeId: NodeId;
   readonly providerInstanceId?: ProviderInstanceId | null;
@@ -142,9 +144,9 @@ const make = Effect.gen(function* () {
     });
 
     const [level, policy, screenshotConsent] = yield* Effect.all([
-      store.getLevel(input.threadId),
+      store.getLevel(input.policyThreadId ?? input.threadId),
       store.getPolicy,
-      store.hasConsent(input.threadId, "screenshots"),
+      store.hasConsent(input.policyThreadId ?? input.threadId, "screenshots"),
     ]).pipe(Effect.mapError(checkpointError("loadPolicy")));
 
     const rawDecision = decide({
