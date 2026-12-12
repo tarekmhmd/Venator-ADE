@@ -63,6 +63,14 @@ vi.mock(import("../../state/environments"), async (original) => ({
   })) as never,
   usePrimaryEnvironmentId: (() => "primary") as never,
 }));
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: (() => ({
+    enableAgentDesktopAccess: false,
+    enableAgentChromeControl: false,
+  })) as never,
+  useUpdateEnvironmentSettings: (() => vi.fn()) as never,
+}));
 vi.mock(import("../../localApi"), async (original) => ({
   ...(await original()),
   ensureLocalApi: (() => ({ shell: { openExternal: state.openExternal } })) as never,
