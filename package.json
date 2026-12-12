@@ -1,5 +1,8 @@
 {
-  "name": "@t3tools/monorepo",
+  "name": "venator-workspace",
+  "description": "VENATOR local-first agent workspace",
+  "repository": "github:tarekmhmd/Venator-AGE",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
