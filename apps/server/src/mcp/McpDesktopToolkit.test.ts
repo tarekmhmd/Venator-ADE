@@ -21,6 +21,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CodexCliSessions from "../vanator/codexCli/CodexCliSessions.ts";
+import * as InstalledChrome from "../preview/InstalledChrome.ts";
 import * as DesktopActions from "../vanator/desktop/DesktopActions.ts";
 import * as DesktopRuntime from "../vanator/desktop/DesktopRuntime.ts";
 import { DesktopRuntimeError } from "../vanator/desktop/DesktopRuntimeError.ts";
@@ -302,7 +303,14 @@ function makeHarness(options?: {
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(threadsLayer),
       Layer.provide(
-        Layer.mergeAll(runtimeLayer, codexCliLayer, checkpointLayer, storeLayer, settingsLayer),
+        Layer.mergeAll(
+          runtimeLayer,
+          codexCliLayer,
+          checkpointLayer,
+          storeLayer,
+          settingsLayer,
+          InstalledChrome.layerDisabled,
+        ),
       ),
     );
 
@@ -712,7 +720,7 @@ describe("McpDesktopToolkit", () => {
   );
 
   it.effect(
-    "hides desktop tools via EnabledWhen and refuses calls without desktop capability, for subagents, and for outside clients",
+    "hides desktop tools via EnabledWhen and refuses calls without desktop capability and for outside clients",
     () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness();
@@ -739,8 +747,12 @@ describe("McpDesktopToolkit", () => {
 
             expect(yield* checkVisibility(undefined)).toBe(0);
             expect(yield* checkVisibility(invocation({ capabilities: ["preview"] }))).toBe(0);
+            // A subagent holds the desktop tools exactly when its session was issued the capability.
             expect(
               yield* checkVisibility(invocation({ capabilities: ["desktop"], subagent: true })),
+            ).toBe(16);
+            expect(
+              yield* checkVisibility(invocation({ capabilities: ["preview"], subagent: true })),
             ).toBe(0);
             expect(
               yield* checkVisibility(
@@ -752,7 +764,7 @@ describe("McpDesktopToolkit", () => {
             // Hidden tools are rejected by McpServer via EnabledWhen, AND handlers refuse directly too.
             for (const badScope of [
               invocation({ capabilities: ["preview"] }),
-              invocation({ capabilities: ["desktop"], subagent: true }),
+              invocation({ capabilities: ["preview"], subagent: true }),
               invocation({ capabilities: ["desktop"], outsideClient: true }),
             ]) {
               const rejected = yield* server
