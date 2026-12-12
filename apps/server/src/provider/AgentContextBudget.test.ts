@@ -16,6 +16,7 @@ import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
 import { DeviceService } from "../device/DeviceService.ts";
 import { CodexCliSessions } from "../vanator/codexCli/CodexCliSessions.ts";
+import * as InstalledChrome from "../preview/InstalledChrome.ts";
 import { DesktopRuntime } from "../vanator/desktop/DesktopRuntime.ts";
 import { NativeTrasher } from "../vanator/files/NativeTrasher.ts";
 import { PolicyCheckpoint } from "../vanator/policy/PolicyCheckpoint.ts";
@@ -76,6 +77,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AssetSigner)({}),
   Layer.mock(DeviceService)({}),
   Layer.mock(DesktopRuntime)({}),
+  InstalledChrome.layerDisabled,
   Layer.mock(CodexCliSessions)({}),
   Layer.mock(NativeTrasher)({}),
   Layer.mock(PolicyCheckpoint)({}),
