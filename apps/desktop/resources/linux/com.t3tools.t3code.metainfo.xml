@@ -5,8 +5,8 @@
   <project_license>MIT</project_license>
   <name>VENATOR</name>
   <summary>Desktop GUI for coding agents</summary>
-  <developer id="com.t3tools">
-    <name>T3 Tools Inc.</name>
+  <developer id="com.venator">
+    <name>VENATOR contributors</name>
   </developer>
   <description>
     <p>
@@ -26,7 +26,7 @@
   <categories>
     <category>Development</category>
   </categories>
-  <url type="homepage">https://t3.codes</url>
-  <url type="bugtracker">https://github.com/pingdotgg/t3code/issues</url>
-  <url type="vcs-browser">https://github.com/pingdotgg/t3code</url>
+  <url type="homepage">https://github.com/tarekmhmd/Venator-AGE</url>
+  <url type="bugtracker">https://github.com/tarekmhmd/Venator-AGE/issues</url>
+  <url type="vcs-browser">https://github.com/tarekmhmd/Venator-AGE</url>
 </component>
