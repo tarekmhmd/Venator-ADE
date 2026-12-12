@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Assert the native Electron preload path on the host platform.
+import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { DesktopSnapShotId } from "@t3tools/contracts";
@@ -5,7 +7,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -852,7 +853,7 @@ describe("DesktopWindow", () => {
           assert.equal(webPreferences.zoomMode, "isolated");
           assert.equal(
             webPreferences.preload,
-            (yield* Path.Path).join("/repo/apps/desktop/dist-electron", "preview-pick-preload.cjs"),
+            NodePath.join("/repo/apps/desktop/dist-electron", "preview-pick-preload.cjs"),
           );
         }).pipe(Effect.provide(layer));
       }),
