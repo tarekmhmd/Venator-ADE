@@ -83,7 +83,7 @@ export function defaultT3CodeStateDatabasePath(homeDir = NodeOS.homedir()): stri
  * `state.sqlite` and fall back to the newer `statev2.sqlite`, so VENATOR can
  * import from either T3 Code layout without asking the user to move a file.
  */
-export function resolveT3CodeStateDatabasePath(input: ScanT3CodeThreadsOptions = {}): string {
+function resolveT3CodeStateDatabasePath(input: ScanT3CodeThreadsOptions = {}): string {
   const dbPath = input.dbPath;
   if (dbPath !== undefined && dbPath.trim().length > 0) return NodePath.resolve(dbPath);
   const homeDir = input.homeDir?.trim() || NodeOS.homedir();
