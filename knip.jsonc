@@ -47,6 +47,9 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
+        // TypeScript resolves this declaration beside the .mjs helper imported by the launch test.
+        // Knip follows the runtime file only. Keep the type entry in its analysis.
+        "verify-windows-installer-launch.d.mts",
       ],
       "ignoreDependencies": ["esbuild"],
       // The `t3` npm package's files: copied into the package, never imported.
