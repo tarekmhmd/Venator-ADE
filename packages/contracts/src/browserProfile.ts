@@ -28,6 +28,15 @@ export type BrowserProfile = typeof BrowserProfile.Type;
 export const DEFAULT_BROWSER_PROFILE_ID: BrowserProfileId = "default";
 export const INCOGNITO_BROWSER_PROFILE_ID: BrowserProfileId = "incognito";
 
+/** The user's installed Google Chrome, driven over its debugging port. Agents only; never a client profile. */
+export const INSTALLED_CHROME_BROWSER_PROFILE_ID: BrowserProfileId = "chrome";
+
+export const INSTALLED_CHROME_BROWSER_PROFILE: BrowserProfile = {
+  id: INSTALLED_CHROME_BROWSER_PROFILE_ID,
+  name: "Google Chrome (installed)",
+  kind: "persistent",
+};
+
 export const BUILT_IN_BROWSER_PROFILES: ReadonlyArray<BrowserProfile> = [
   { id: DEFAULT_BROWSER_PROFILE_ID, name: "Default", kind: "persistent" },
   { id: INCOGNITO_BROWSER_PROFILE_ID, name: "Incognito", kind: "incognito" },
@@ -41,7 +50,10 @@ export function isBuiltInBrowserProfileId(id: string): boolean {
 export function resolveBrowserProfiles(
   userProfiles: ReadonlyArray<BrowserProfile>,
 ): ReadonlyArray<BrowserProfile> {
-  const seen = new Set(BUILT_IN_BROWSER_PROFILES.map((profile) => profile.id));
+  const seen = new Set([
+    ...BUILT_IN_BROWSER_PROFILES.map((profile) => profile.id),
+    INSTALLED_CHROME_BROWSER_PROFILE_ID,
+  ]);
   const resolved = [...BUILT_IN_BROWSER_PROFILES];
   for (const profile of userProfiles) {
     if (seen.has(profile.id)) continue;
