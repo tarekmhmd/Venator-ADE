@@ -37,7 +37,13 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** The nearest non-subagent ancestor, whose desktop permission level and consent a subagent inherits. */
+  readonly policyThreadId?: ThreadId;
 }
+
+/** The thread whose desktop permission level and consents govern this caller. */
+export const policyThreadIdOf = (thread: McpThreadCaller): ThreadId =>
+  thread.policyThreadId ?? thread.threadId;
 
 export interface McpClientCaller {
   readonly sessionId: string;
@@ -240,18 +246,13 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
 };
 
 /**
- * `McpSchema.EnabledWhen` for Windows desktop control tools: hidden from outside clients,
- * subagents, and threads without the `"desktop"` capability. Discovery only; handlers also refuse.
+ * `McpSchema.EnabledWhen` for Windows desktop control tools: hidden from outside clients and
+ * threads without the `"desktop"` capability. Discovery only; handlers also refuse.
  */
 export const hiddenWithoutDesktop = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope !== undefined &&
-    scope.thread !== undefined &&
-    scope.thread.subagent !== true &&
-    scope.capabilities.has("desktop")
-  );
+  return scope !== undefined && scope.thread !== undefined && scope.capabilities.has("desktop");
 };
 
 /**
