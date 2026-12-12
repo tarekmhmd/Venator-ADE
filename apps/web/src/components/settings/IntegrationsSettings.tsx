@@ -4,6 +4,7 @@ import { DeviceToolVersions } from "../device/DeviceToolVersions";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { DeviceSourcesSettings } from "./DeviceSourcesSettings";
+import { ChromeControlSettings } from "./ChromeControlSettings";
 import { DesktopControlSettings } from "./DesktopControlSettings";
 import {
   AuthSettingsWriteScope,
@@ -881,6 +882,7 @@ function DeviceIntegrationSettings() {
           agentAccessEnabled={settings.enableAgentDeviceAccess}
         />
         <DesktopControlSettings environmentId={environmentId} />
+        <ChromeControlSettings environmentId={environmentId} />
       </SettingsSection>
       <DeviceSourcesSettings
         supportsEas={state.supportsEasHosts === true}
