@@ -40,6 +40,15 @@ On desktop, use **File → New Window** or **Ctrl+Alt+Shift+N** on Windows. The 
 
 ![The native Windows switcher listing two Electron windows on a new profile](docs/assets/venator/windows.jpg)
 
+### Customize the workspace
+
+| Entry point                      | What you can do                                                                                                                                                                    |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left rail                        | Jump to Background, Themes, Appearance, Layout, Keyboard shortcuts, General settings or Profiles & agents. Adjust the chat background image, opacity and overlay.                  |
+| Command palette → Open Codex CLI | Open an integrated CLI terminal when Codex is available. Complete any required provider login there.                                                                               |
+| Import threads                   | Select Claude Code, Codex, Pi or T3 Code history. Continue a supported native session or copy it into a new conversation. T3 Code imports are copy-only.                           |
+| Project files                    | The Windows trash tool checks the workspace boundary and policy before moving eligible items to the Recycle Bin. This applies to the dedicated tool, not arbitrary shell commands. |
+
 ### Organize threads and follow execution
 
 Create a group from the sidebar, select conversations or drag a thread onto a group heading. The example shows **Release review** after a second thread was dropped into it. On the right, **Activity** shows the file read and Node assertion from the latest task. Import threads from supported session sources without starting over.
