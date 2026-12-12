@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   EnvironmentId,
@@ -35,6 +36,7 @@ const state = vi.hoisted(() => ({
   importThreads: vi.fn(),
   refreshProviders: vi.fn(),
   mutateProviderInstance: vi.fn(),
+  updateSettings: vi.fn(),
   completeOnboarding: vi.fn(),
   onDone: vi.fn(),
   scan: vi.fn(),
@@ -63,6 +65,14 @@ vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
     })) as never,
   };
 });
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: (() => ({
+    enableAgentDesktopAccess: false,
+    enableAgentChromeControl: false,
+  })) as never,
+  useUpdateEnvironmentSettings: (() => state.updateSettings) as never,
+}));
 vi.mock(import("../../cloud/publicConfig"), async (original) => ({
   ...(await original()),
   hasCloudPublicConfig: () => state.cloud,
@@ -338,9 +348,9 @@ function setup() {
   for (const id of [primaryId]) {
     state.sessions.set(
       id,
-      Atom.make<SessionResult>(AsyncResult.success(session([AuthOrchestrationOperateScope]))).pipe(
-        Atom.keepAlive,
-      ),
+      Atom.make<SessionResult>(
+        AsyncResult.success(session([AuthOrchestrationOperateScope, AuthSettingsWriteScope])),
+      ).pipe(Atom.keepAlive),
     );
   }
   state.projects = Atom.make<ReadonlyArray<Project>>([]).pipe(Atom.keepAlive);
@@ -358,6 +368,7 @@ function setup() {
     .mockResolvedValue(AsyncResult.success({ importedCount: 1, skippedCount: 0 }));
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.mutateProviderInstance.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.updateSettings.mockReset();
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
   state.scan.mockReset();
@@ -388,6 +399,11 @@ it("reads no agent history until Find my projects is pressed, which can also all
   expect(pageText()).toContain("Bring in your projects");
   expect(state.scan).not.toHaveBeenCalled();
 
+  const usageCheckbox = document.querySelector<HTMLElement>('[role="checkbox"]');
+  expect(usageCheckbox?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => usageCheckbox?.click());
+  expect(usageCheckbox?.getAttribute("aria-checked")).toBe("true");
+
   await click("Find my projects");
   expect(state.scan).toHaveBeenCalledWith({ environmentId: primaryId });
   expect(state.mutateProviderInstance).toHaveBeenCalledWith({
@@ -402,6 +418,44 @@ it("reads no agent history until Find my projects is pressed, which can also all
     },
   });
   await vi.waitFor(() => button("Import 2 projects and start"));
+});
+
+it("does not read agent sign-ins for usage stats unless the box is checked", async () => {
+  using _now = setup();
+  appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
+    environment: { platform: { os: "darwin" } },
+    settings: { providerInstances: {} },
+  });
+  await using _screen = await mountWelcome({ findProjects: false });
+  await click("Find my projects");
+  expect(state.scan).toHaveBeenCalledWith({ environmentId: primaryId });
+  expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+});
+
+it("offers Your Chrome and the permission default, and Computer use only on Windows", async () => {
+  using _now = setup();
+  appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
+    environment: { platform: { os: "darwin" } },
+    settings: { providerInstances: {} },
+  });
+  {
+    await using _screen = await mountWelcome();
+    expect(pageText()).toContain("Your Chrome");
+    expect(pageText()).toContain("Full access");
+    expect(pageText()).not.toContain("Computer use");
+    const chrome = document.querySelector<HTMLElement>('[aria-label="Your Chrome"]');
+    await act(async () => chrome?.click());
+    expect(state.updateSettings).toHaveBeenCalledWith({ enableAgentChromeControl: true });
+  }
+  appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
+    environment: { platform: { os: "windows" } },
+    settings: { providerInstances: {} },
+  });
+  await using _windows = await mountWelcome();
+  expect(pageText()).toContain("Computer use");
+  const desktop = document.querySelector<HTMLElement>('[aria-label="Computer use"]');
+  await act(async () => desktop?.click());
+  expect(state.updateSettings).toHaveBeenCalledWith({ enableAgentDesktopAccess: true });
 });
 
 it("completes accepted imports when permission is revoked after the final server write", async () => {
