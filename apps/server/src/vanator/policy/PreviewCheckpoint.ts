@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import * as NodeOS from "node:os";
 
 import * as ServerConfig from "../../config.ts";
-import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../mcp/PreviewAutomationBroker.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PolicyCheckpoint from "./PolicyCheckpoint.ts";
@@ -193,7 +193,7 @@ const make = Effect.gen(function* () {
 
       if (capture) {
         const consent = yield* store
-          .hasConsent(scope.thread.threadId, "screenshots")
+          .hasConsent(McpInvocationContext.policyThreadIdOf(scope.thread), "screenshots")
           .pipe(Effect.orElseSucceed(() => false));
         if (consent) return match.host;
       }
