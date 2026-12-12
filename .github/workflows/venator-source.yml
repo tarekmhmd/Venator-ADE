@@ -1,0 +1,55 @@
+name: VENATOR source verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [venator/standalone, main]
+    paths:
+      - ".github/workflows/venator-source.yml"
+      - "README.md"
+      - "docs/assets/venator/**"
+  pull_request:
+    paths:
+      - ".github/workflows/venator-source.yml"
+      - "README.md"
+      - "docs/assets/venator/**"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      T3CODE_TELEMETRY_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Verify the gallery and local documentation links
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, existsSync } from "node:fs";
+          const readme = readFileSync("README.md", "utf8");
+          const targets = [...readme.matchAll(/(?:\]\(|src=")([^)"#]+)(?:#[^)]*)?[)"]/g)]
+            .map(match => match[1]).filter(path => !path.startsWith("https://"));
+          if (!targets.includes("docs/assets/venator/ide.png")) throw Error("Missing IDE capture");
+          for (const path of targets) {
+            if (!existsSync(path)) throw Error(path);
+            if (/\.(png|jpg)$/.test(path) && readFileSync(path).length < 1000) throw Error(path);
+          }
+          NODE
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - run: vp run icons:check:venator
+      - run: vp test run scripts/build-desktop-artifact.test.ts scripts/verify-windows-installer-launch.test.ts
+      - run: vp run build:desktop
+      - name: Check outputs
+        run: |
+          test -s apps/server/dist/bin.mjs
+          test -s apps/desktop/dist-electron/main.cjs
+          test -s apps/desktop/dist-electron/preload.cjs
+          grep -q VENATOR apps/web/dist/index.html
