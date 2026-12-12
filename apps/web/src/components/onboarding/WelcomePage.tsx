@@ -118,6 +118,7 @@ import {
   SetupAgentRow,
   useWelcomeSetup,
 } from "./WelcomeAgentSetup";
+import { WelcomeCapabilities } from "./WelcomeCapabilities";
 import { ACPRegistryIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -336,6 +337,11 @@ export function WelcomePage({
                   />
                 )}
               </div>
+            ) : null}
+            {projectsOpen && isPrimary ? (
+              <WelcomeSection title={gt`Tools`}>
+                <WelcomeCapabilities environmentId={environmentId} disabled={isImporting} />
+              </WelcomeSection>
             ) : null}
             {projectsOpen && showPhone ? <PhoneSection environmentId={environmentId} /> : null}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -932,7 +938,8 @@ function FindProjectsSection({
     useImportSourcesLabel(environmentId);
   const { providers, serverConfig } = useWelcomeAgents(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
-  const [includeUsage, setIncludeUsage] = useState(true);
+  // Reading another tool's sign-in is the user's call, so it starts unchecked.
+  const [includeUsage, setIncludeUsage] = useState(false);
   const usageCheckboxId = `welcome-usage-access-${environmentId}`;
   const find = async () => {
     onFind();
