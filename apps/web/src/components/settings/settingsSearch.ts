@@ -1283,6 +1283,20 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("windows desktop computer use control vanator policy")],
   },
   {
+    id: "agent-chrome-control",
+    title: msg("Control installed Google Chrome"),
+    to: "/settings/devices",
+    targetId: "devices",
+    searchTerms: [msg("chrome browser real signed in accounts profile embedded browser agent")],
+  },
+  {
+    id: "chrome-debugging-endpoint",
+    title: msg("Chrome debugging address"),
+    to: "/settings/devices",
+    targetId: "devices",
+    searchTerms: [msg("chrome remote debugging port cdp attach inspect")],
+  },
+  {
     id: "desktop-allowlist",
     title: msg("Desktop allowlist"),
     to: "/settings/devices",
