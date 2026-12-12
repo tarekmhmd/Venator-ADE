@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Feature request
-    url: https://github.com/pingdotgg/t3code/discussions/categories/ideas
-    about: Suggest an improvement or new capability in Discussions.
+  - name: VENATOR contribution guide
+    url: https://github.com/tarekmhmd/Venator-AGE/blob/venator/standalone/CONTRIBUTING.md
+    about: Check the local setup and reporting instructions before sharing logs.
