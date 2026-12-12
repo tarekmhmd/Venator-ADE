@@ -1,5 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Owns Playwright resources and their idle timer outside the Effect runtime.
-import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
+import {
+  INCOGNITO_BROWSER_PROFILE_ID,
+  INSTALLED_CHROME_BROWSER_PROFILE_ID,
+} from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
@@ -7,6 +10,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
+import type { InstalledChromeMode } from "./InstalledChrome.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
 // Playwright needs its files on disk. createRequire also resolves it from a Node SEA executable.
@@ -68,6 +72,19 @@ interface Options {
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
+  /** Finds or starts the user's installed Chrome for the `chrome` profile. Absent, that profile fails. */
+  readonly installedChrome?: {
+    readonly connect: () => Promise<{
+      readonly endpoint: string;
+      readonly mode: InstalledChromeMode;
+    }>;
+    readonly attached: (
+      attachment: {
+        readonly mode: InstalledChromeMode;
+        readonly detach: () => Promise<void>;
+      } | null,
+    ) => void;
+  };
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -138,6 +155,7 @@ export class ServerBrowserContexts {
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
+  private chromeBrowser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
@@ -248,7 +266,10 @@ export class ServerBrowserContexts {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
           this.options.onContextClose?.(context);
         });
-        for (const page of context.pages()) await page.close().catch(constVoid);
+        // The installed Chrome's open tabs belong to the user, so only a context we made is emptied.
+        if (profileId !== INSTALLED_CHROME_BROWSER_PROFILE_ID) {
+          for (const page of context.pages()) await page.close().catch(constVoid);
+        }
         if (this.closing) {
           await context.close().catch(constVoid);
           throw new Error("The preview browser is closed.");
@@ -262,7 +283,51 @@ export class ServerBrowserContexts {
     return pending;
   }
 
+  private connectInstalledChrome() {
+    if (!this.chromeBrowser) {
+      const connecting = (async () => {
+        const chrome = this.options.installedChrome;
+        if (!chrome) throw new Error("Controlling the installed Chrome is not available here.");
+        const { endpoint, mode } = await chrome.connect();
+        const { chromium } = loadPlaywright();
+        // A same-machine Chrome, so uploads can pass file paths.
+        const browser = await chromium.connectOverCDP(endpoint, {
+          isLocal: true,
+          timeout: 20_000,
+        });
+        chrome.attached({ mode, detach: () => browser.close() });
+        browser.on("disconnected", () => {
+          if (this.chromeBrowser === connecting) this.chromeBrowser = undefined;
+          this.contexts.delete(JSON.stringify([INSTALLED_CHROME_BROWSER_PROFILE_ID, null]));
+          chrome.attached(null);
+        });
+        return browser;
+      })();
+      this.chromeBrowser = connecting;
+      void connecting.catch(() => {
+        if (this.chromeBrowser === connecting) this.chromeBrowser = undefined;
+      });
+    }
+    return this.chromeBrowser;
+  }
+
+  private async installedChromeContext() {
+    const browser = await this.connectInstalledChrome();
+    // The first context is the user's own profile; a new one would start without their sign-ins.
+    return browser.contexts()[0] ?? (await browser.newContext());
+  }
+
+  /** Ends the attachment. Chrome and its tabs stay open; the next agent call attaches again. */
+  async detachInstalledChrome() {
+    const browser = await this.chromeBrowser?.catch(() => undefined);
+    this.chromeBrowser = undefined;
+    await browser?.close().catch(constVoid);
+  }
+
   private async createContext(profileId: string, isolationKey?: string) {
+    if (profileId === INSTALLED_CHROME_BROWSER_PROFILE_ID && isolationKey === undefined) {
+      return this.installedChromeContext();
+    }
     const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
       return this.sharedContext(contextOptions);
@@ -316,7 +381,9 @@ export class ServerBrowserContexts {
   }
 
   async clearProfile(profileId: string) {
+    // Clearing wipes a profile folder. The installed Chrome's profile is never VENATOR's to wipe.
     if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
+    if (profileId === INSTALLED_CHROME_BROWSER_PROFILE_ID) return;
     const key = JSON.stringify([profileId, null]);
     const existing = this.clearing.get(key);
     if (existing) return existing;
@@ -344,9 +411,14 @@ export class ServerBrowserContexts {
 
   private async dispose() {
     clearTimeout(this.idleTimer);
+    await this.detachInstalledChrome();
     await Promise.allSettled([
       ...this.clearing.values(),
-      ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
+      ...[...this.contexts.entries()].map(async ([key, pending]) => {
+        // Closing the installed Chrome's own context would close the user's Chrome.
+        if (key === JSON.stringify([INSTALLED_CHROME_BROWSER_PROFILE_ID, null])) return;
+        return (await pending).close();
+      }),
     ]);
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(constVoid);
