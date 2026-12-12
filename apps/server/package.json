@@ -9,8 +9,8 @@
     "directory": "apps/server"
   },
   "bin": {
-    "venator": "./dist/bin.mjs",
-    "t3": "./dist/bin.mjs"
+    "t3": "./dist/bin.mjs",
+    "venator": "./dist/bin.mjs"
   },
   "files": [
     "dist"
