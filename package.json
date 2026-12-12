@@ -1,9 +1,9 @@
 {
   "name": "venator-workspace",
-  "description": "VENATOR local-first agent workspace",
-  "repository": "github:tarekmhmd/Venator-AGE",
-  "license": "MIT",
   "private": true,
+  "description": "VENATOR local-first agent workspace",
+  "license": "MIT",
+  "repository": "github:tarekmhmd/Venator-AGE",
   "type": "module",
   "scripts": {
     "prepare": "vp config --no-agent",
