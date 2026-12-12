@@ -1,5 +1,5 @@
 /** Desktop secondary windows load with `?windowId=<id>`; the first window has none. */
-export function desktopWindowId(
+function desktopWindowId(
   search: string = typeof window === "undefined" ? "" : window.location.search,
 ): string | null {
   return new URLSearchParams(search).get("windowId");
