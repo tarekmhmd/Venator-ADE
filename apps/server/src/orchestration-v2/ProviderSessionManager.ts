@@ -772,11 +772,38 @@ export const layerWithOptions = (
                   desktop: desktopSettingAvailable,
                   tools,
                 } = yield* agentAccessSettings(threadId);
-                const subagent = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
+                // A subagent gets the desktop tools its parent has (the setting is global) and
+                // answers to the nearest non-subagent ancestor's permission level and consents,
+                // so a child never holds more than the session that started it.
+                const lineage = yield* Effect.gen(function* () {
+                  let current = (yield* projectionStore.getThread(threadId)).lineage;
+                  const subagent = current.relationshipToParent === "subagent";
+                  let policyThreadId: ThreadId | undefined;
+                  // An ancestor that cannot be read stays the policy owner: its level then
+                  // defaults to the most restrictive one rather than the child's own.
+                  for (
+                    let depth = 0;
+                    depth < 16 &&
+                    current.relationshipToParent === "subagent" &&
+                    current.parentThreadId !== null;
+                    depth++
+                  ) {
+                    policyThreadId = current.parentThreadId;
+                    const parent = yield* projectionStore
+                      .getThread(current.parentThreadId)
+                      .pipe(Effect.option);
+                    if (Option.isNone(parent)) break;
+                    current = parent.value.lineage;
+                  }
+                  return { subagent, policyThreadId };
+                }).pipe(
+                  Effect.orElseSucceed(() => ({
+                    subagent: false,
+                    policyThreadId: undefined as ThreadId | undefined,
+                  })),
                 );
-                const desktopToolsAvailable = desktopSettingAvailable && !subagent;
+                const { subagent, policyThreadId } = lineage;
+                const desktopToolsAvailable = desktopSettingAvailable;
                 const filesTrashAvailable = yield* HostProcess.isWindows;
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
@@ -820,7 +847,8 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    resolved.thread.policyThreadId === policyThreadId
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -866,6 +894,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(policyThreadId === undefined ? {} : { policyThreadId }),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
