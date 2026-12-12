@@ -2530,7 +2530,10 @@ it.effect.each([{ relationshipToParent: "subagent", subagent: true }] as const)(
           "",
         );
         assert.isDefined(token);
-        assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
+        const resolved = yield* registry.resolve(token!);
+        assert.equal(resolved?.thread.subagent, subagent);
+        // The child's desktop level and consents come from the session that delegated to it.
+        assert.equal(resolved?.thread.policyThreadId, subagent ? parentThreadId : undefined);
         yield* manager.close(providerSessionId);
       });
 
@@ -5234,7 +5237,7 @@ it.effect("ProviderSessionManagerV2 withholds device tools while device support 
 );
 
 it.effect(
-  "ProviderSessionManagerV2 grants desktop capability only on Windows when enabled and not for subagents, and rotates credentials when toggled",
+  "ProviderSessionManagerV2 grants desktop capability only on Windows when enabled, including to subagents, and rotates credentials when toggled",
   () =>
     Effect.gen(function* () {
       const enabledOnWin = yield* runBrowserAccessScenario({
@@ -5267,7 +5270,8 @@ it.effect(
         enableAgentDesktopAccess: true,
         delegatedBy: ThreadId.make("parent-thread-desktop"),
       }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
-      assert.isFalse(subagentOnWin?.capabilities?.has("desktop"));
+      // A subagent gets the tools its parent session has; its level comes from the parent.
+      assert.isTrue(subagentOnWin?.capabilities?.has("desktop"));
 
       // Credential reuse must check the desktop capability and rotate when toggled.
       const state = yield* Ref.make(emptyState);
