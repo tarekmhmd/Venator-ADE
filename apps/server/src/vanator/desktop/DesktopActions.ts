@@ -17,6 +17,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as InstalledChrome from "../../preview/InstalledChrome.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as CodexCliSessions from "../codexCli/CodexCliSessions.ts";
 import {
@@ -289,11 +290,7 @@ export class DesktopActions extends Context.Service<
 export const requireDesktopCapability = (
   scope: McpInvocationContext.McpInvocationScope,
 ): Effect.Effect<McpInvocationContext.McpThreadInvocationScope, DesktopToolError> => {
-  if (
-    scope.thread === undefined ||
-    scope.thread.subagent === true ||
-    !scope.capabilities.has("desktop")
-  ) {
+  if (scope.thread === undefined || !scope.capabilities.has("desktop")) {
     return Effect.fail(
       new DesktopToolError({
         code: "capability_denied",
@@ -312,6 +309,7 @@ const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const codexCli = yield* CodexCliSessions.CodexCliSessions;
+  const installedChrome = yield* InstalledChrome.InstalledChrome;
   const executionLock = yield* Semaphore.make(1);
   let globalStopSignal = Deferred.makeUnsafe<void>();
   let stopEpoch = 0;
@@ -1004,6 +1002,7 @@ const make = Effect.gen(function* () {
       const auth = yield* checkpoint
         .authorize({
           threadId,
+          policyThreadId: McpInvocationContext.policyThreadIdOf(scope.thread),
           runId: activeRun.id,
           nodeId: rootNodeId,
           providerInstanceId: scope.thread.providerInstanceId,
@@ -1204,7 +1203,8 @@ const make = Effect.gen(function* () {
 
       const [, codexCliStop, interruptedFlags] = yield* Effect.all(
         [
-          runtime.forceStop,
+          // Also ends the agent's attachment to the installed Chrome. Chrome and its tabs stay open.
+          Effect.all([runtime.forceStop, installedChrome.detach], { concurrency: "unbounded" }),
           codexCli.stopAll,
           Effect.forEach(affected, interruptThreadRun, { concurrency: "unbounded" }),
         ],
@@ -1266,10 +1266,10 @@ const make = Effect.gen(function* () {
   const status: DesktopActions["Service"]["status"] = Effect.fn("DesktopActions.status")(
     function* (rawScope) {
       const scope = yield* requireDesktopCapability(rawScope);
-      const threadId: ThreadId = scope.thread.threadId;
+      const policyThreadId: ThreadId = McpInvocationContext.policyThreadIdOf(scope.thread);
       const [runtimeStatus, level] = yield* Effect.all([
         runtime.status,
-        store.getLevel(threadId).pipe(
+        store.getLevel(policyThreadId).pipe(
           Effect.mapError(
             () =>
               new DesktopToolError({
