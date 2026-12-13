@@ -1,2 +1,2 @@
 export const PRIVACY_POLICY_URL =
-  "https://github.com/tarekmhmd/Venator-AGE/blob/venator/standalone/docs/user/privacy.md";
+  "https://github.com/tarekmhmd/Venator-ADE/blob/venator/standalone/docs/user/privacy.md";
