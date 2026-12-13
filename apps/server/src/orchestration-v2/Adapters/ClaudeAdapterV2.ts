@@ -7093,7 +7093,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     effect: "full-access turns fall back to per-tool approval for this turn",
                     cause,
                   }).pipe(Effect.as(Option.none<ClaudeBypassAvailability>())),
-                onSuccess: (availability) => Effect.succeed(Option.some(availability)),
+                onSuccess: (availability) => Effect.succeedSome(availability),
               }),
             );
             if (Option.isNone(resolved)) {
