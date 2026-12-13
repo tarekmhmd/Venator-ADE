@@ -7084,7 +7084,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           const cwd = turnInput.runtimePolicy.cwd;
           if (bypassCache === null || bypassCache.cwd !== cwd) {
-            const resolved = yield* resolveBypassAvailability(cwd).pipe(Effect.option);
+            const resolved = yield* resolveBypassAvailability(cwd).pipe(
+              Effect.matchEffect({
+                onFailure: (cause) =>
+                  Effect.logWarning("orchestration-v2.claude-settings-unresolved", {
+                    cwd,
+                    // Fail closed: without readable settings, full access asks per tool.
+                    effect: "full-access turns fall back to per-tool approval for this turn",
+                    cause,
+                  }).pipe(Effect.as(Option.none<ClaudeBypassAvailability>())),
+                onSuccess: (availability) => Effect.succeed(Option.some(availability)),
+              }),
+            );
             if (Option.isNone(resolved)) {
               return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
                 bypassDisabled: true,
