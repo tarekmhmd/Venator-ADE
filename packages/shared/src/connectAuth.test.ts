@@ -3,8 +3,28 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildConnectAuthorizeRequestUrl,
   connectLoopbackRedirectUri,
+  hostedAppUrlFromEnvironment,
   readConnectAuthorizeRequest,
 } from "./connectAuth.ts";
+
+describe("hosted service configuration", () => {
+  it("has no hosted service until one is configured", () => {
+    expect(hostedAppUrlFromEnvironment({})).toBeUndefined();
+    expect(hostedAppUrlFromEnvironment({ VENATOR_HOSTED_APP_URL: "   " })).toBeUndefined();
+  });
+
+  it("reads the VENATOR variable and falls back to the legacy T3CODE variable", () => {
+    expect(
+      hostedAppUrlFromEnvironment({
+        VENATOR_HOSTED_APP_URL: "https://hosted.example.test",
+        T3CODE_HOSTED_APP_URL: "https://legacy.example.test",
+      }),
+    ).toBe("https://hosted.example.test");
+    expect(
+      hostedAppUrlFromEnvironment({ T3CODE_HOSTED_APP_URL: "https://legacy.example.test" }),
+    ).toBe("https://legacy.example.test");
+  });
+});
 
 describe("connectAuth", () => {
   it("round-trips state, challenge, and loopback port through the authorize URL fragment", () => {
