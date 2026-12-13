@@ -18,6 +18,14 @@ const runtimeVersionPolicy =
 
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+// Owner-provided Apple Developer Team ID for signed distribution. Unset by default: unsigned and
+// development builds do not need it, and no upstream team is ever assumed.
+const APPLE_TEAM_ID = repoEnv.VENATOR_APPLE_TEAM_ID?.trim() || undefined;
+const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+
+if (APPLE_TEAM_ID !== undefined && !APPLE_TEAM_ID_PATTERN.test(APPLE_TEAM_ID)) {
+  throw new Error("VENATOR_APPLE_TEAM_ID must be a 10-character Apple Developer Team ID.");
+}
 
 // Compiled into the native project. Without a relay, Observe's native side could dispatch to
 // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
@@ -266,7 +274,8 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "ARK85ZXQ4Z",
+    // Only set when the owner provides VENATOR_APPLE_TEAM_ID for signed distribution.
+    ...(APPLE_TEAM_ID ? { appleTeamId: APPLE_TEAM_ID } : {}),
     associatedDomains: CONFIGURED_LINK_HOST ? [`applinks:${CONFIGURED_LINK_HOST}`] : [],
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
