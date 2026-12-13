@@ -700,6 +700,9 @@ export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessa
 
 export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
+/** The MCP client label `t3 thread import-legacy` signs in with; see the import handler. */
+export const LEGACY_IMPORT_CLIENT_LABEL = "t3 thread import-legacy";
+
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
@@ -738,7 +741,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(MAX_HANDOFF_SUBAGENT_BRANCHES)),
   ),
-  messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
+  messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(10_000)),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });
