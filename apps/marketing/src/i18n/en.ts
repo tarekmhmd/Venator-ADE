@@ -77,9 +77,9 @@ export const en = {
     otherPlatforms: "Other platforms",
   },
   download: {
-    title: "Download T3 Code for macOS, Windows, and Linux | T3 Code",
+    title: "Download VENATOR for macOS, Windows, and Linux | VENATOR",
     description:
-      "Download the official T3 Code desktop app for macOS, Windows, or Linux, or get the iOS and Android apps. t3.codes is the only official download site.",
+      "Get VENATOR for macOS, Windows, or Linux from the project's GitHub releases, or build it from source.",
     breadcrumb: "Download",
     heading: "Download T3 Code",
     channelLabel: "Release channel",
