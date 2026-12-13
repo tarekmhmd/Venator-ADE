@@ -22,6 +22,8 @@ _An isolated Atlas project running in VENATOR. The screenshots below come from a
 
 VENATOR is an unofficial derivative of [T3 Code](https://github.com/pingdotgg/t3code). T3 Tools, Inc. does not maintain, endorse or sponsor it. This branch is for source evaluation. No signed release is advertised.
 
+VENATOR is an independent open-source project. Tarek Mohamed is its Founder, Lead Developer and Maintainer. The official repository is [tarekmhmd/Venator-ADE](https://github.com/tarekmhmd/Venator-ADE). The original T3 Code copyright and license notices are kept in [LICENSE](LICENSE) and the third-party notices listed in [third-party-licenses.config.json](third-party-licenses.config.json).
+
 ## Feature tour
 
 ### Start with the tools you choose
