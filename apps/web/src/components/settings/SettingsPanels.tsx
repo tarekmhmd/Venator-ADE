@@ -56,7 +56,11 @@ import {
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
-import { buildHostedChannelSelectionUrl, type HostedAppChannel } from "../../hostedPairing";
+import {
+  buildHostedChannelSelectionUrl,
+  configuredHostedAppUrl,
+  type HostedAppChannel,
+} from "../../hostedPairing";
 import {
   readAppearanceModePreference,
   readThemeHalves,
@@ -459,15 +463,19 @@ function AboutVersionSection() {
       ) : selectedHostedAppChannel ? (
         <SettingsRow
           {...setting("update-track")}
-          description={gt`Switches the hosted app release channel.`}
+          description={
+            configuredHostedAppUrl() === null
+              ? gt`Needs a hosted service. Set VENATOR_HOSTED_APP_URL to enable it.`
+              : gt`Switches the hosted app release channel.`
+          }
           control={
             <Select
               value={selectedHostedAppChannel}
+              disabled={configuredHostedAppUrl() === null}
               onValueChange={(value) => {
                 if (value === selectedHostedAppChannel) return;
-                window.location.assign(
-                  buildHostedChannelSelectionUrl({ channel: value as HostedAppChannel }),
-                );
+                const url = buildHostedChannelSelectionUrl({ channel: value as HostedAppChannel });
+                if (url !== null) window.location.assign(url);
               }}
             >
               <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Update track`}>
