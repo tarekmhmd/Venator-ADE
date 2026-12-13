@@ -48,6 +48,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSwitchService from "./ProviderSwitchService.ts";
+import * as AccountRouting from "../vanator/accounts/AccountRouting.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import { layerThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
@@ -125,6 +126,9 @@ export const layerProjectService = ProjectService.layer.pipe(
   ),
 );
 
+// One reference, so every consumer shares one account-health store.
+const layerAccountRoutingProvided = AccountRouting.layer;
+
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -133,6 +137,7 @@ const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
       ProjectionStore.layer,
       ThreadCommandExecutor.layer,
       GitVcsDriver.layer,
+      layerAccountRoutingProvided,
     ),
   ),
 );
@@ -264,6 +269,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerRuntimePolicyProvided,
       layerProviderSessionManagerProvided,
       layerProviderSwitchServiceProvided,
+      layerAccountRoutingProvided,
       layerRunExecutionServiceProvided,
       ThreadForkService.layer,
     ),
@@ -471,6 +477,7 @@ export const layerProduction = Layer.mergeAll(
         ProjectionStore.layer,
         layerThreadManagementProvided,
         layerOrchestratorProvided,
+        layerAccountRoutingProvided,
       ),
     ),
   ),
