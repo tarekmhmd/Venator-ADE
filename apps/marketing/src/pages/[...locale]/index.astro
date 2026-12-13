@@ -405,7 +405,7 @@ const mobileEndorsementRows = [
 <script>
   import { fetchLatestRelease, RELEASES_URL, type ReleaseAsset } from "../../lib/releases";
   import { startHomeMotion } from "../../lib/homeMotion";
-  import { detectPlatform, getMobileStoreUrl, type Platform } from "../../lib/platform";
+  import { detectPlatform, type Platform } from "../../lib/platform";
 
   // Browser architecture hints are unreliable; serve arm64 and let Intel users choose on /download.
   function pickAsset(assets: ReleaseAsset[], platform: Platform): string | null {
@@ -437,13 +437,6 @@ const mobileEndorsementRows = [
     if (platformLabel && label) label.textContent = platformLabel;
     if (platformLabel && ctaLabel) ctaLabel.textContent = platformLabel;
     if (kbd && platform.os !== "mac" && platform.os !== "ios") kbd.textContent = "Ctrl ⏎";
-
-    const storeUrl = getMobileStoreUrl(platform);
-    if (storeUrl) {
-      if (btn) btn.href = storeUrl;
-      if (ctaBtn) ctaBtn.href = storeUrl;
-      return;
-    }
 
     try {
       const release = await fetchLatestRelease();
