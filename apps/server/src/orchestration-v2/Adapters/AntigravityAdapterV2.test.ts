@@ -1,3 +1,4 @@
+import { layerTestAccountRouting } from "../../vanator/accounts/AccountRouting.testkit.ts";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -164,6 +165,7 @@ describe("AntigravityAdapterV2 flavor", () => {
 });
 
 const layerSession = Layer.mergeAll(
+  layerTestAccountRouting,
   NodeServices.layer,
   NodeCrypto.layer,
   IdAllocator.layer,
@@ -2779,6 +2781,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
               instances,
               stores,
               eventSink,
+              layerTestAccountRouting,
               IdAllocator.layer,
               ThreadCommandExecutor.layer,
               git,
@@ -2958,7 +2961,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           assert.equal(persistedSteer?.status, "completed");
           assert.isBelow(firstReplyItem!.ordinal, persistedSteer!.ordinal);
           assert.isBelow(persistedSteer!.ordinal, secondReplyItem!.ordinal);
-        }).pipe(Effect.provide(layerIngest)),
+        }).pipe(Effect.provide(Layer.merge(layerIngest, layerTestAccountRouting))),
     );
 
     it.effect.each([
