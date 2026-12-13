@@ -107,8 +107,8 @@ The usage strip shows provider limits below the composer. Switch between **Used*
 Use Git, **Node.js 26.14.0** and **pnpm 12.26.0**. Windows x64 is the desktop target exercised here. Use a short checkout path on Windows. The first install needs network access. A supported provider login is needed to run an agent. Desktop control also needs uv and Git for the pinned bridge. Installed Chrome is optional.
 
 ```sh
-git clone --branch venator/standalone https://github.com/tarekmhmd/Venator-AGE.git
-cd Venator-AGE
+git clone --branch venator/standalone https://github.com/tarekmhmd/Venator-ADE.git
+cd Venator-ADE
 pnpm install --frozen-lockfile
 pnpm exec vp run build:desktop
 node apps/server/dist/bin.mjs --host 127.0.0.1 --base-dir ../venator-demo-data --no-browser
