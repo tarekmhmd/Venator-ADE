@@ -19010,6 +19010,7 @@
   ],
   "f6e315143348a1ff": "このアプリと、対象リリースがデータベースに対応している接続済みのすべてのマシンを切り替えます。",
   "22ebda96e6e5d30b": "更新トラック",
+  "ceef90caba9c100a": "Needs a hosted service. Set VENATOR_HOSTED_APP_URL to enable it.",
   "8e331bd08e2e005e": "ホストされたアプリのリリースチャネルを切り替えます。",
   "36c7621ada1896ee": "ナビゲーション項目",
   "660d62a2c17be79f": "テーマ",
