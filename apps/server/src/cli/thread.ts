@@ -1,6 +1,9 @@
 import {
+  LEGACY_IMPORT_CLIENT_LABEL,
+  ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadImportResult,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
@@ -16,6 +19,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -25,6 +29,7 @@ import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
@@ -1196,6 +1201,300 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+/**
+ * Imports a legacy T3 Code install's threads through the running server, one thread per
+ * legacy thread id. Each import keys its thread to (legacy environment, thread, handoff), so
+ * a rerun returns the thread already made. Projects are matched by workspace path first.
+ */
+const LEGACY_HANDOFF_ID = "t3-legacy-import:v1";
+const LEGACY_TITLE_MAX_CHARS = 512;
+
+const LegacyImportProject = Schema.Struct({
+  id: ProjectId,
+  title: Schema.String,
+  workspaceRoot: Schema.String,
+});
+
+const normalizeWorkspacePath = (value: string) =>
+  value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
+const LegacyPayload = Schema.fromJsonString(
+  Schema.Struct({
+    text: Schema.optional(Schema.String),
+    modelSelection: Schema.optional(Schema.Unknown),
+  }),
+);
+const decodeLegacyPayload = Schema.decodeUnknownOption(LegacyPayload);
+const decodeModelSelection = Schema.decodeUnknownOption(ModelSelection);
+const encodeLogEntry = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+const attemptStep = <A, E>(effect: Effect.Effect<A, E>) =>
+  effect.pipe(
+    Effect.map((value): { readonly ok: true; readonly value: A } => ({ ok: true, value })),
+    Effect.catch((error: E) =>
+      Effect.succeed({
+        ok: false as const,
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    ),
+  );
+
+const runLegacyImport = Effect.fn("cli.thread.importLegacy")(function* (
+  tools: ThreadTools,
+  options: {
+    readonly legacyEnvironmentId: string;
+    readonly log: string;
+    readonly dryRun: boolean;
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const sql = yield* SqlClient.SqlClient;
+  const logLine = (entry: Record<string, unknown>) =>
+    fs.writeFileString(options.log, `${encodeLogEntry(entry)}\n`, { flag: "a" });
+
+  const projectRows = yield* sql<{
+    project_id: string;
+    title: string;
+    workspace_root: string;
+  }>`SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL`.pipe(
+    NodeSqliteClient.readOnly,
+  );
+  const threadRows = yield* sql<{
+    thread_id: string;
+    project_id: string;
+    title: string;
+    payload_json: string;
+  }>`SELECT thread_id, project_id, title, payload_json FROM orchestration_v2_projection_threads ORDER BY created_at ASC, thread_id ASC`.pipe(
+    NodeSqliteClient.readOnly,
+  );
+  const messageRows = yield* sql<{
+    message_id: string;
+    thread_id: string;
+    role: string;
+    created_at: string;
+    payload_json: string;
+  }>`SELECT message_id, thread_id, role, created_at, payload_json FROM orchestration_v2_projection_messages ORDER BY created_at ASC, message_id ASC`.pipe(
+    NodeSqliteClient.readOnly,
+  );
+
+  const messagesByThread = new Map<
+    string,
+    Array<{ role: "user" | "assistant"; text: string; createdAt: string }>
+  >();
+  // A message that cannot be read fails its whole thread; it is never dropped quietly.
+  const unreadableByThread = new Map<string, number>();
+  for (const row of messageRows) {
+    const payload = decodeLegacyPayload(row.payload_json);
+    const text = Option.getOrUndefined(Option.map(payload, (value) => value.text));
+    if ((row.role !== "user" && row.role !== "assistant") || text === undefined) {
+      unreadableByThread.set(row.thread_id, (unreadableByThread.get(row.thread_id) ?? 0) + 1);
+      continue;
+    }
+    const list = messagesByThread.get(row.thread_id) ?? [];
+    list.push({ role: row.role, text, createdAt: row.created_at });
+    messagesByThread.set(row.thread_id, list);
+  }
+
+  const existing = yield* listAllProjects(tools);
+  const legacyProjects = new Map(projectRows.map((row) => [row.project_id, row]));
+  const usedProjectIds = new Set(threadRows.map((row) => row.project_id));
+  const targetProjectIds = new Map<string, ProjectId>();
+  const projectFailures = new Map<string, string>();
+  for (const legacyProjectId of usedProjectIds) {
+    const legacy = legacyProjects.get(legacyProjectId);
+    if (legacy === undefined) {
+      projectFailures.set(legacyProjectId, "The legacy project row is missing.");
+      continue;
+    }
+    const match = existing.find(
+      (project) =>
+        normalizeWorkspacePath(project.workspaceRoot) ===
+        normalizeWorkspacePath(legacy.workspace_root),
+    );
+    if (match !== undefined) {
+      targetProjectIds.set(legacyProjectId, match.id);
+      yield* logLine({
+        kind: "project",
+        status: "already_present",
+        legacyProjectId,
+        projectId: match.id,
+        title: legacy.title,
+      });
+      continue;
+    }
+    if (options.dryRun) {
+      yield* logLine({
+        kind: "project",
+        status: "would_create",
+        legacyProjectId,
+        workspaceRoot: legacy.workspace_root,
+        title: legacy.title,
+      });
+      continue;
+    }
+    const created = yield* attemptStep(
+      tools.call(
+        "t3_project_create",
+        { title: legacy.title, workspaceRoot: legacy.workspace_root },
+        LegacyImportProject,
+      ),
+    );
+    if (created.ok) {
+      targetProjectIds.set(legacyProjectId, created.value.id);
+      existing.push(created.value);
+      yield* logLine({
+        kind: "project",
+        status: "created",
+        legacyProjectId,
+        projectId: created.value.id,
+        title: legacy.title,
+      });
+    } else {
+      projectFailures.set(legacyProjectId, created.message);
+      yield* logLine({
+        kind: "project",
+        status: "failed",
+        legacyProjectId,
+        title: legacy.title,
+        reason: created.message,
+      });
+    }
+  }
+
+  const counts = { imported: 0, alreadyPresent: 0, planned: 0, failed: 0, messagesSent: 0 };
+  for (const row of threadRows) {
+    const messages = messagesByThread.get(row.thread_id) ?? [];
+    const payload = decodeLegacyPayload(row.payload_json);
+    const modelSelection = Option.flatMap(payload, (value) =>
+      decodeModelSelection(value.modelSelection),
+    );
+    const projectId = targetProjectIds.get(row.project_id);
+    const base = {
+      threadId: row.thread_id,
+      legacyProjectId: row.project_id,
+      messageCount: messages.length,
+    };
+    const fail = (reason: string) => {
+      counts.failed += 1;
+      return logLine({ ...base, status: "failed", reason });
+    };
+    if (projectId === undefined) {
+      yield* fail(projectFailures.get(row.project_id) ?? "No project was matched or created.");
+      continue;
+    }
+    const unreadable = unreadableByThread.get(row.thread_id) ?? 0;
+    if (unreadable > 0) {
+      yield* fail(`${unreadable} message(s) of this thread could not be read.`);
+      continue;
+    }
+    if (Option.isNone(modelSelection)) {
+      yield* fail("The thread's model selection is not readable.");
+      continue;
+    }
+    if (options.dryRun) {
+      counts.planned += 1;
+      yield* logLine({ ...base, status: "would_import" });
+      continue;
+    }
+    const title =
+      row.title.trim() === "" ? "Untitled thread" : row.title.slice(0, LEGACY_TITLE_MAX_CHARS);
+    const result = yield* attemptStep(
+      tools.call(
+        "t3_thread_import",
+        {
+          source: {
+            environmentId: options.legacyEnvironmentId,
+            threadId: row.thread_id,
+            handoffId: LEGACY_HANDOFF_ID,
+          },
+          projectId,
+          title,
+          modelSelection: modelSelection.value,
+          messages,
+        },
+        OrchestratorMcpThreadImportResult,
+      ),
+    );
+    if (!result.ok) {
+      yield* fail(result.message);
+      continue;
+    }
+    if (result.value.created) {
+      counts.imported += 1;
+      counts.messagesSent += messages.length;
+      yield* logLine({
+        ...base,
+        status: "imported",
+        targetThreadId: result.value.threadId,
+        projectId,
+      });
+    } else {
+      counts.alreadyPresent += 1;
+      yield* logLine({
+        ...base,
+        status: "already_present",
+        targetThreadId: result.value.threadId,
+        projectId,
+      });
+    }
+  }
+
+  yield* Console.log(
+    encodeLogEntry({
+      legacyThreads: threadRows.length,
+      legacyMessages: messageRows.length,
+      messagesUnreadable: [...unreadableByThread.values()].reduce((sum, value) => sum + value, 0),
+      mode: options.dryRun ? "dry-run" : "import",
+      ...counts,
+      log: options.log,
+    }),
+  );
+});
+
+const threadImportLegacyCommand = Command.make("import-legacy", {
+  ...projectLocationFlags,
+  legacyDatabase: Flag.String("legacy-db").pipe(
+    Flag.withDescription("A copy of the legacy statev2.sqlite. It is opened read-only."),
+  ),
+  legacyEnvironmentId: Flag.String("legacy-environment-id").pipe(
+    Flag.withDescription("The legacy install's environment id, from its userdata/environment-id."),
+  ),
+  log: Flag.String("log").pipe(
+    Flag.withDescription("JSONL file each project and thread outcome is appended to."),
+  ),
+  dryRun: Flag.Boolean("dry-run").pipe(
+    Flag.withDescription("Read and plan only; change nothing on the server."),
+    Flag.withDefault(false),
+  ),
+}).pipe(
+  Command.withDescription(
+    "Import a legacy T3 Code install's threads and messages into the running server. Reruns create nothing twice.",
+  ),
+  Command.withHandler((flags) =>
+    withThreadTools(
+      { baseDir: flags.baseDir, json: false, clientLabel: LEGACY_IMPORT_CLIENT_LABEL },
+      (tools) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          return yield* runLegacyImport(tools, {
+            legacyEnvironmentId: flags.legacyEnvironmentId,
+            log: path.resolve(flags.log),
+            dryRun: flags.dryRun,
+          }).pipe(
+            Effect.provide(
+              NodeSqliteClient.layer({
+                filename: path.resolve(flags.legacyDatabase),
+                readonly: true,
+              }),
+            ),
+          );
+        }),
+    ).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1203,5 +1502,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    threadImportLegacyCommand,
   ]),
 );
