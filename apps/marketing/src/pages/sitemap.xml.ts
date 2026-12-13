@@ -7,7 +7,7 @@ import {
   type LocalizedPath,
   localizedHref,
 } from "../i18n/locales";
-import { absoluteUrl, STATIC_PAGES } from "../lib/seo";
+import { absoluteUrl, SITE_ORIGIN, STATIC_PAGES } from "../lib/seo";
 
 // Each localized URL lists every translation plus x-default, as Google's sitemap hreflang format asks.
 const alternateLinks = (path: LocalizedPath) =>
@@ -22,17 +22,22 @@ const alternateLinks = (path: LocalizedPath) =>
     .join("\n");
 
 export const GET: APIRoute = () => {
-  const urls = STATIC_PAGES.flatMap((page) => {
-    const path = page.path;
-    if (!isLocalizedPath(path)) {
-      return [`  <url><loc>${absoluteUrl(path)}</loc><priority>${page.priority}</priority></url>`];
-    }
-    const alternates = alternateLinks(path);
-    return LOCALES.map(
-      (entry) =>
-        `  <url>\n    <loc>${absoluteUrl(localizedHref(entry.code, path))}</loc>\n    <priority>${page.priority}</priority>\n${alternates}\n  </url>`,
-    );
-  });
+  // Sitemap entries are absolute URLs, so without a configured PUBLIC_SITE_ORIGIN the sitemap is empty.
+  const urls = !SITE_ORIGIN
+    ? []
+    : STATIC_PAGES.flatMap((page) => {
+        const path = page.path;
+        if (!isLocalizedPath(path)) {
+          return [
+            `  <url><loc>${absoluteUrl(path)}</loc><priority>${page.priority}</priority></url>`,
+          ];
+        }
+        const alternates = alternateLinks(path);
+        return LOCALES.map(
+          (entry) =>
+            `  <url>\n    <loc>${absoluteUrl(localizedHref(entry.code, path))}</loc>\n    <priority>${page.priority}</priority>\n${alternates}\n  </url>`,
+        );
+      });
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
 ${urls.join("\n")}
