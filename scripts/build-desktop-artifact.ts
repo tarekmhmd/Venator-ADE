@@ -4111,7 +4111,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     description:
       "VENATOR is a desktop workspace for coding agents. Review changes, delegate tasks and control local tools. An unofficial derivative of T3 Code, independent of T3 Tools, Inc.",
     license: "MIT",
-    homepage: "https://github.com/tarekmhmd/Venator-AGE",
+    homepage: "https://github.com/tarekmhmd/Venator-ADE",
     author: "VENATOR contributors",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
