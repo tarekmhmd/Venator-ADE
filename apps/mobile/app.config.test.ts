@@ -1,9 +1,5 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-// The domain this build's universal links claim. It is upstream's domain until VENATOR configures
-// its own: the native link claims in app.config.ts are an owner decision, not a runtime default.
-const CLAIMED_LINK_HOST = "app.t3.codes";
-
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
 import assetLinks from "../web/public/.well-known/assetlinks.json";
 
@@ -35,14 +31,20 @@ it.each([
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
   expect(config.android?.package).toBe(identifier);
-  // Copied thread links open this app only while the claimed domain lists it.
-  const host = CLAIMED_LINK_HOST;
-  expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
+  // With no hosted service configured, this build claims no domain at all.
+  expect(config.ios?.associatedDomains).toEqual([]);
+  expect(config.android?.intentFilters).toEqual([]);
   expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
     `${config.ios?.appleTeamId}.${identifier}`,
   );
-  expect(config.android?.intentFilters?.[0]?.data).toEqual([
-    { scheme: "https", host, pathPrefix: "/threads/" },
-  ]);
   expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+});
+
+it("claims only the host of the hosted service this build is configured to use", async () => {
+  vi.stubEnv("VENATOR_HOSTED_APP_URL", "https://hosted.example.test");
+  const config = await loadConfig("production");
+  expect(config.ios?.associatedDomains).toEqual(["applinks:hosted.example.test"]);
+  expect(config.android?.intentFilters?.[0]?.data).toEqual([
+    { scheme: "https", host: "hosted.example.test", pathPrefix: "/threads/" },
+  ]);
 });
