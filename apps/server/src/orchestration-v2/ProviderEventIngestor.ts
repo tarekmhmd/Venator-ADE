@@ -33,6 +33,7 @@ import {
 } from "../telemetry/ProviderUsageAnalytics.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as AccountRouting from "../vanator/accounts/AccountRouting.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -246,6 +247,7 @@ export const layer: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
   | ProviderInstanceRegistry.ProviderInstanceRegistry
+  | AccountRouting.AccountRoutingService
 > = Layer.effect(
   ProviderEventIngestorV2,
   Effect.gen(function* () {
@@ -258,6 +260,7 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const accountRouting = yield* AccountRouting.AccountRoutingService;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
 
@@ -831,9 +834,21 @@ export const layer: Layer.Layer<
             effect.pipe(
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
+                  if (storedEvents.length === 0 || input.event.type !== "turn.terminal") return;
+                  const atMs = DateTime.toEpochMillis(yield* DateTime.now);
+                  if (input.event.status === "failed") {
+                    yield* accountRouting.recordTurnFailure({
+                      instanceId: input.providerInstanceId,
+                      failure: input.event.failure,
+                      atMs,
+                    });
+                  } else if (input.event.status === "completed") {
+                    yield* accountRouting.recordTurnCompleted({
+                      instanceId: input.providerInstanceId,
+                      atMs,
+                    });
+                  }
                   if (
-                    storedEvents.length === 0 ||
-                    input.event.type !== "turn.terminal" ||
                     input.event.status !== "failed" ||
                     input.event.failure.class !== "usage_limit"
                   )
