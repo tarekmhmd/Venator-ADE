@@ -3,7 +3,7 @@
   "private": true,
   "description": "VENATOR local-first agent workspace",
   "license": "MIT",
-  "repository": "github:tarekmhmd/Venator-AGE",
+  "repository": "github:tarekmhmd/Venator-ADE",
   "type": "module",
   "scripts": {
     "prepare": "vp config --no-agent",
