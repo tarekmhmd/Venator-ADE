@@ -441,6 +441,56 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
   });
 
+  it("keeps full access on bypass when Claude settings resolve without restrictions", () => {
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+      { bypassDisabled: false, autoDisabled: false },
+    );
+
+    assert.deepEqual(queryPolicy, {
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+      installPermissionCallback: false,
+    });
+  });
+
+  it("asks per tool when settings disable bypass or fail to resolve (fail closed)", () => {
+    // resolveBypassAvailability failures are reported as bypassDisabled: true by the adapter.
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+      { bypassDisabled: true, autoDisabled: false },
+    );
+
+    assert.deepEqual(queryPolicy, {
+      permissionMode: "auto",
+      installPermissionCallback: true,
+    });
+  });
+
+  it("falls back to default prompting when settings disable both bypass and Auto", () => {
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+      { bypassDisabled: true, autoDisabled: true, autoDisabledBy: "user-settings" },
+    );
+
+    assert.deepEqual(queryPolicy, {
+      permissionMode: "default",
+      installPermissionCallback: true,
+    });
+  });
+
   it("asks about tools Claude sends back in Auto", () => {
     assert.deepEqual(
       ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
