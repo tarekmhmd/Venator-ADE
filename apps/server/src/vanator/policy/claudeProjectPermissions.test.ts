@@ -1,17 +1,14 @@
-import * as NodeFS from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
+
+import settings from "../../../../../.claude/settings.json" with { type: "json" };
 
 // Simulated check: this models Claude Code's rule matching with a simple
 // glob (`*` matches any run of characters). It verifies the committed
 // `.claude/settings.json` against the intended policy. It does not exercise
 // the real Claude Code permission engine, which is not run here.
 
-const settingsPath = new URL("../../../../../.claude/settings.json", import.meta.url);
-const settings = JSON.parse(NodeFS.readFileSync(settingsPath, "utf8")) as {
-  permissions: { allow: string[]; deny: string[] };
-};
-const allow = settings.permissions.allow;
-const deny = settings.permissions.deny;
+const allow: string[] = settings.permissions.allow;
+const deny: string[] = settings.permissions.deny;
 
 function ruleMatches(rule: string, tool: string, input: string): boolean {
   const open = rule.indexOf("(");
