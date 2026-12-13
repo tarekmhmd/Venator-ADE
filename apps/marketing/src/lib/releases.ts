@@ -10,7 +10,8 @@ const LIST_API_URL = `https://api.github.com/repos/${REPO}/releases?per_page=10`
 export type ReleaseChannel = "stable" | "nightly";
 
 export function withChannel(href: string, channel: ReleaseChannel): string {
-  const url = new URL(href, "https://t3.codes");
+  // The base only parses relative hrefs; no real origin is implied.
+  const url = new URL(href, "http://localhost");
   if (channel === "nightly") url.searchParams.set("channel", "nightly");
   else url.searchParams.delete("channel");
   return `${url.pathname}${url.search}${url.hash}`;
