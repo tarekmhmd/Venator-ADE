@@ -1,5 +1,8 @@
-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+
+// The domain this build's universal links claim. It is upstream's domain until VENATOR configures
+// its own: the native link claims in app.config.ts are an owner decision, not a runtime default.
+const CLAIMED_LINK_HOST = "app.t3.codes";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
 import assetLinks from "../web/public/.well-known/assetlinks.json";
@@ -32,8 +35,8 @@ it.each([
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
   expect(config.android?.package).toBe(identifier);
-  // Copied thread links open this app only while app.t3.codes lists it.
-  const host = new URL(DEFAULT_HOSTED_APP_URL).host;
+  // Copied thread links open this app only while the claimed domain lists it.
+  const host = CLAIMED_LINK_HOST;
   expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
   expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
     `${config.ios?.appleTeamId}.${identifier}`,
