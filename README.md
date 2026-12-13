@@ -24,6 +24,14 @@ VENATOR is an unofficial derivative of [T3 Code](https://github.com/pingdotgg/t3
 
 VENATOR is an independent open-source project. Tarek Mohamed is its Founder, Lead Developer and Maintainer. The official repository is [tarekmhmd/Venator-ADE](https://github.com/tarekmhmd/Venator-ADE). The original T3 Code copyright and license notices are kept in [LICENSE](LICENSE) and the third-party notices listed in [third-party-licenses.config.json](third-party-licenses.config.json).
 
+## Multi-Window
+
+Pop a thread out of the main workspace into its own window and keep working in the others. Use **Pop out into window** from a thread's menu. Desktop also offers **File → New Window** (**Ctrl+Alt+Shift+N** on Windows) for an independent window. Thread pop-out windows are controlled by **Thread pop-out windows** in Settings → Labs.
+
+![Main VENATOR window with a thread popped out into a separate window](docs/assets/venator/multi-window-popouts.png)
+
+_An isolated demo session: the main workspace with a thread in its own pop-out window._
+
 ## Feature tour
 
 ### Start with the tools you choose
@@ -77,6 +85,10 @@ The usage strip shows provider limits below the composer. Switch between **Used*
 | Compact limits                                               | Detailed limits                                                                             |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
 | ![Session and weekly limits](docs/assets/venator/limits.png) | ![Detailed limits with reset times and redacted identity](docs/assets/venator/detailed.png) |
+
+![Workspace with the usage limits popup open](docs/assets/venator/workspace-usage-limits.png)
+
+![Compact usage limits for Claude, Claude_2, OpenCode and Antigravity](docs/assets/venator/usage-limits-compact.png)
 
 **Usage → Tokens** breaks down input, output and caching over time. **Cost** gives an API-equivalent estimate. The example uses one isolated demo session. It is neither a benchmark nor an invoice.
 
