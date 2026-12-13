@@ -3327,7 +3327,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "copy-thread":
             void copyThreadReference(
-              threadChipCopyTarget(threadRef, thread.title, configuredHostedAppUrl(), m),
+              threadChipCopyTarget(
+                threadRef,
+                thread.title,
+                configuredHostedAppUrl() ?? undefined,
+                m,
+              ),
             );
             return;
           case "copy-thread-id":
