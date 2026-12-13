@@ -32,8 +32,10 @@ it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", asyn
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code"],
-  ["production", "com.t3tools.t3code"],
+  [undefined, "io.github.tarekmhmd.venator"],
+  ["production", "io.github.tarekmhmd.venator"],
+  ["development", "io.github.tarekmhmd.venator.dev"],
+  ["preview", "io.github.tarekmhmd.venator.preview"],
 ])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
