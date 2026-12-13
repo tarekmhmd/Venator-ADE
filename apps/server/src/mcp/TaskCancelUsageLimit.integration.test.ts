@@ -1,3 +1,4 @@
+import { layerTestAccountRouting } from "../vanator/accounts/AccountRouting.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -158,6 +159,7 @@ const makeLayer = (
   const layerRecovery = UsageLimitRecoveryWorker.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerTestAccountRouting,
         Layer.succeed(Scheduler.Scheduler, {
           register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
             Effect.gen(function* () {
