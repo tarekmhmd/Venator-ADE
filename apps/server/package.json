@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/tarekmhmd/Venator-AGE",
+    "url": "https://github.com/tarekmhmd/Venator-ADE",
     "directory": "apps/server"
   },
   "bin": {
