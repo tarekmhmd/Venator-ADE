@@ -1,3 +1,4 @@
+import { layerTestAccountRouting } from "../vanator/accounts/AccountRouting.testkit.ts";
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -831,6 +832,7 @@ function layerTest(input: {
   const layerProviderEventIngestorTest = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        layerTestAccountRouting,
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: () => Effect.undefined,
         }),
@@ -845,6 +847,7 @@ function layerTest(input: {
     ),
   );
   return Layer.mergeAll(
+    layerTestAccountRouting,
     layerTestStores,
     layerConfiguredEventSink,
     EffectOutbox.layer.pipe(Layer.provide(layerTestDatabase)),
