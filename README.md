@@ -151,6 +151,8 @@ Run development and validation commands separately. The final example compares t
 
 The inherited Node server coordinates provider adapters, thread state and client updates. VENATOR extends that foundation with desktop policy, installed Chrome, account-aware usage, window management and workspace controls. Some adapters rely on external CLIs or services. The Windows installer, macOS, Linux distribution, hosted relay and mobile store builds need separate validation. Legacy identifiers and some upstream UI text remain. Windows symlink tests require suitable filesystem privileges.
 
+Guides: [installation](docs/vanator/INSTALLATION.md), [permissions and subagent approvals](docs/vanator/PERMISSIONS.md), [security model](docs/vanator/SECURITY-MODEL.md), [architecture overview](docs/vanator/ARCHITECTURE-OVERVIEW.md), [developer guide](docs/vanator/DEVELOPER-GUIDE.md), [troubleshooting](docs/vanator/TROUBLESHOOTING.md), and [known limitations](docs/vanator/KNOWN-LIMITATIONS.md).
+
 ### License and acknowledgments
 
 The [MIT source license](LICENSE) preserves the original copyright of T3 Tools, Inc. and the project's history. See the [upstream trademark policy](TRADEMARK.md). Before distributing a binary, review [third-party notices](third-party-licenses.config.json), bundled libraries, fonts and provider SDK terms. The source license does not grant rights to upstream marks or third-party services.
