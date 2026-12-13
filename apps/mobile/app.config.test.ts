@@ -5,7 +5,14 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  // Mirror the real loader: only defined keys, since the config copies this into process.env.
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      Object.entries({
+        APP_VARIANT: process.env.APP_VARIANT,
+        VENATOR_APPLE_TEAM_ID: process.env.VENATOR_APPLE_TEAM_ID,
+      }).filter(([, value]) => value !== undefined),
+    ),
 }));
 
 afterEach(() => {
@@ -34,10 +41,26 @@ it.each([
   // With no hosted service configured, this build claims no domain at all.
   expect(config.ios?.associatedDomains).toEqual([]);
   expect(config.android?.intentFilters).toEqual([]);
-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
-    `${config.ios?.appleTeamId}.${identifier}`,
+  // No upstream team is assumed: the Team ID stays unset unless the owner configures one.
+  expect(config.ios?.appleTeamId).toBeUndefined();
+});
+
+it("publishes no upstream association entries", () => {
+  expect(appleAppSiteAssociation.applinks.details).toEqual([]);
+  expect(assetLinks).toEqual([]);
+});
+
+it("uses the owner-provided Apple Team ID when one is configured", async () => {
+  vi.stubEnv("VENATOR_APPLE_TEAM_ID", "ABCDE12345");
+  const config = await loadConfig("production");
+  expect(config.ios?.appleTeamId).toBe("ABCDE12345");
+});
+
+it("rejects a malformed Apple Team ID", async () => {
+  vi.stubEnv("VENATOR_APPLE_TEAM_ID", "not-a-team");
+  await expect(loadConfig("production")).rejects.toThrow(
+    "VENATOR_APPLE_TEAM_ID must be a 10-character Apple Developer Team ID.",
   );
-  expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
 });
 
 it("claims only the host of the hosted service this build is configured to use", async () => {
