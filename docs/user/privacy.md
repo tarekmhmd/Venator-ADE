@@ -20,4 +20,4 @@ VENATOR runs on your computer. Your projects, conversations, and settings are st
 - Your embedded browser and agent tabs in it have none of your Chrome sign-ins.
 - Agents reach your installed Google Chrome only when you turn on **Control installed Google Chrome**. Pages an agent opens there can see the accounts you are signed in to, so grant it for tasks you want done in those accounts.
 
-For contribution and private reporting guidance, see [github.com/tarekmhmd/Venator-AGE](https://github.com/tarekmhmd/Venator-AGE).
+For contribution and private reporting guidance, see [github.com/tarekmhmd/Venator-ADE](https://github.com/tarekmhmd/Venator-ADE).
