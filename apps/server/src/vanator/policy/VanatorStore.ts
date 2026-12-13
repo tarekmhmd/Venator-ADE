@@ -20,6 +20,19 @@ const GENESIS_PREV_HASH = "genesis";
 const GLOBAL_POLICY_SCOPE = "global";
 
 export type ConsentScope = "screenshots";
+
+/**
+ * Bump when the persistent-approval rules change (which tools may persist, what a grant covers).
+ * Grants written under an older version stop applying, so a policy change forces a new choice.
+ */
+export const TOOL_GRANT_POLICY_VERSION = 1;
+
+export interface ToolGrantKey {
+  readonly provider: string;
+  /** The canonical workspace directory the grant applies to; grants never cross workspaces. */
+  readonly workspaceKey: string;
+  readonly toolName: string;
+}
 export type DesktopActionDecision = "allow" | "ask" | "refuse";
 export type DesktopActionApprover = "policy" | "user" | "timeout" | "none";
 export type DesktopActionOutcome = "approved" | "declined" | "timed_out" | "refused" | "allowed";
@@ -135,6 +148,12 @@ export class VanatorStore extends Context.Service<
       threadId: ThreadId,
       scope: ConsentScope,
     ) => Effect.Effect<boolean, VanatorStoreError>;
+    /** Persistent approval for one file tool in one workspace. Only an explicit user choice creates one. */
+    readonly grantToolApproval: (key: ToolGrantKey) => Effect.Effect<void, VanatorStoreError>;
+    readonly revokeToolApproval: (key: ToolGrantKey) => Effect.Effect<void, VanatorStoreError>;
+    /** True only for an unrevoked grant made under the current TOOL_GRANT_POLICY_VERSION. */
+    readonly hasToolApproval: (key: ToolGrantKey) => Effect.Effect<boolean, VanatorStoreError>;
+    readonly recordToolApprovalUse: (key: ToolGrantKey) => Effect.Effect<void, VanatorStoreError>;
     readonly appendAction: (
       input: AppendDesktopActionInput,
     ) => Effect.Effect<DesktopActionRow, VanatorStoreError>;
@@ -329,6 +348,72 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const recordToolEvent = (
+    key: ToolGrantKey,
+    action: "granted" | "revoked" | "used",
+    now: string,
+  ) =>
+    sql`
+      INSERT INTO tool_grant_events
+        (occurred_at, action, provider, workspace_key, tool_name, policy_version)
+      VALUES
+        (${now}, ${action}, ${key.provider}, ${key.workspaceKey}, ${key.toolName}, ${TOOL_GRANT_POLICY_VERSION})
+    `.pipe(Effect.mapError(storeError("recordToolApprovalEvent")));
+
+  const grantToolApproval: VanatorStore["Service"]["grantToolApproval"] = Effect.fn(
+    "VanatorStore.grantToolApproval",
+  )(function* (key) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO tool_grants
+        (provider, workspace_key, tool_name, policy_version, granted_at, revoked_at)
+      VALUES
+        (${key.provider}, ${key.workspaceKey}, ${key.toolName}, ${TOOL_GRANT_POLICY_VERSION}, ${now}, NULL)
+      ON CONFLICT(provider, workspace_key, tool_name) DO UPDATE SET
+        policy_version = excluded.policy_version,
+        granted_at = excluded.granted_at,
+        revoked_at = NULL
+    `.pipe(Effect.mapError(storeError("grantToolApproval")));
+    yield* recordToolEvent(key, "granted", now);
+  });
+
+  const revokeToolApproval: VanatorStore["Service"]["revokeToolApproval"] = Effect.fn(
+    "VanatorStore.revokeToolApproval",
+  )(function* (key) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      UPDATE tool_grants
+      SET revoked_at = ${now}
+      WHERE provider = ${key.provider}
+        AND workspace_key = ${key.workspaceKey}
+        AND tool_name = ${key.toolName}
+        AND revoked_at IS NULL
+    `.pipe(Effect.mapError(storeError("revokeToolApproval")));
+    yield* recordToolEvent(key, "revoked", now);
+  });
+
+  const hasToolApproval: VanatorStore["Service"]["hasToolApproval"] = Effect.fn(
+    "VanatorStore.hasToolApproval",
+  )(function* (key) {
+    const rows = yield* sql<{ readonly ok: number }>`
+      SELECT 1 AS ok FROM tool_grants
+      WHERE provider = ${key.provider}
+        AND workspace_key = ${key.workspaceKey}
+        AND tool_name = ${key.toolName}
+        AND revoked_at IS NULL
+        AND policy_version = ${TOOL_GRANT_POLICY_VERSION}
+      LIMIT 1
+    `.pipe(Effect.mapError(storeError("hasToolApproval")));
+    return rows.length > 0;
+  });
+
+  const recordToolApprovalUse: VanatorStore["Service"]["recordToolApprovalUse"] = Effect.fn(
+    "VanatorStore.recordToolApprovalUse",
+  )(function* (key) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* recordToolEvent(key, "used", now);
+  });
+
   const appendAction: VanatorStore["Service"]["appendAction"] = Effect.fn(
     "VanatorStore.appendAction",
   )(function* (input) {
@@ -490,6 +575,10 @@ export const make = Effect.gen(function* () {
     grantConsent,
     revokeConsent,
     hasConsent,
+    grantToolApproval,
+    revokeToolApproval,
+    hasToolApproval,
+    recordToolApprovalUse,
     appendAction,
     verifyChain,
   });
