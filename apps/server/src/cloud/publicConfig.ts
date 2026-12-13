@@ -136,9 +136,6 @@ const hostedAppUrlSource = Config.all([
 
 export const hostedAppUrlConfig = hostedAppUrlSource.pipe(Config.mapEffect(validateHostedAppUrl));
 
-/** Where agent sign-ins are approved. Configured the same way as the hosted app address. */
-export const agentApprovalAppUrlConfig = hostedAppUrlConfig;
-
 function validateHostedAppUrl(value: string) {
   try {
     const url = new URL(value);
