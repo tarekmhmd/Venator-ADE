@@ -65,7 +65,7 @@ The relay sends Android push notifications directly via FCM HTTP v1 (no Expo Pus
 
 ## Desktop passkeys
 
-For a signed macOS build (`com.t3tools.t3code`):
+For a signed macOS build. The bundle identifier `com.t3tools.t3code` is a retained compatibility identifier (it keys existing installs and Keychain data), so it is not renamed. Replace `<TEAM_ID>` with the Apple Developer Team ID you own; VENATOR does not provide one:
 
 1. Create an explicit macOS App ID with **Associated Domains** and a matching distribution provisioning profile.
 2. In Clerk Native API settings, add an iOS app with the same Apple Team ID and bundle ID, and verify `https://<frontend-api>/.well-known/apple-app-site-association` includes `<TEAM_ID>.com.t3tools.t3code`.
