@@ -20017,6 +20017,7 @@
   ],
   "f6e315143348a1ff": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "22ebda96e6e5d30b": "Canal de mise à jour",
+  "ceef90caba9c100a": "Needs a hosted service. Set VENATOR_HOSTED_APP_URL to enable it.",
   "8e331bd08e2e005e": "Change le canal de version de l’app hébergée.",
   "36c7621ada1896ee": "Éléments de navigation",
   "660d62a2c17be79f": "Thème",
