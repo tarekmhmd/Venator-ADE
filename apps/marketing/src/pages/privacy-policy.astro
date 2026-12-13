@@ -1,7 +1,7 @@
 ---
 import LegalPage from "../components/LegalPage.astro";
 
-const sections = [
+const sections: ReadonlyArray<readonly [string, string]> = [
   ["storage", "Data stored on your device"],
   ["telemetry", "Telemetry and feedback"],
   ["destinations", "Network destinations"],
