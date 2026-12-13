@@ -17,7 +17,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as CloudLink from "../cloud/CloudLink.ts";
-import { agentApprovalAppUrlConfig } from "../cloud/publicConfig.ts";
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as McpOAuth from "./McpOAuth.ts";
@@ -79,9 +79,7 @@ export const layer = HttpApiBuilder.group(
     const cloudLink = yield* CloudLink.CloudLink;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     // Undefined unless a hosted service is configured; then no hosted approval page is offered.
-    const hostedAppUrl = Option.getOrUndefined(
-      yield* agentApprovalAppUrlConfig.pipe(Effect.option),
-    );
+    const hostedAppUrl = Option.getOrUndefined(yield* hostedAppUrlConfig.pipe(Effect.option));
     // A configured hosted service serves this host, so the owner can approve there by signing in.
     const hostedApprovalUrl = (issuer: string, search: string) =>
       cloudLink.linkState().pipe(
