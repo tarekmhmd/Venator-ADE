@@ -220,6 +220,8 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
+import * as AccountRouting from "../vanator/accounts/AccountRouting.ts";
+import { accountFailoverRefusal } from "../vanator/accounts/AccountPool.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
@@ -1838,6 +1840,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
+  const accountRouting = yield* AccountRouting.AccountRoutingService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
@@ -8000,6 +8003,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
         return;
+      }
+    }
+
+    if (command.accountFailoverFromRunId !== undefined) {
+      // Re-checked here: the worker's view can be stale by the time this command is applied.
+      const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
+      const refusal = accountFailoverRefusal({
+        commandFromRunId: command.accountFailoverFromRunId,
+        latestFailedRunId: run?.id,
+        latestFailedRunIsUsageLimit:
+          latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit",
+        threadInstanceId: projection.thread.providerInstanceId,
+        runInstanceId: run?.providerInstanceId ?? "",
+        commandTargetInstanceId: command.modelSelection?.instanceId,
+        decision: yield* accountRouting
+          .chooseFailover(run?.providerInstanceId ?? projection.thread.providerInstanceId)
+          .pipe(mapDispatchError(command)),
+      });
+      if (refusal !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: refusal,
+        });
       }
     }
 
@@ -19189,6 +19216,7 @@ export const layer: Layer.Layer<
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
+  | AccountRouting.AccountRoutingService
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
