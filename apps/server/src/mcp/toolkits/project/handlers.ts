@@ -1,5 +1,6 @@
 import {
   CommandId,
+  LEGACY_IMPORT_CLIENT_LABEL,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -609,7 +610,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         // The receiving half of a move, which only arrives over a link.
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        if (scope.client?.linked !== true)
+        // The owner's `t3 thread import-legacy` may also import, for threads moved from a
+        // previous install. Its label is not a credential: a full-access owner session is.
+        const ownerLegacyImport =
+          scope.client?.label === LEGACY_IMPORT_CLIENT_LABEL &&
+          scope.client.access === "full-access";
+        if (scope.client?.linked !== true && !ownerLegacyImport)
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message: "Only a linked environment moving a thread here can import one.",
