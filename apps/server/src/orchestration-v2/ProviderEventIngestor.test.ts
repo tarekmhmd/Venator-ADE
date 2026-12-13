@@ -1,3 +1,4 @@
+import { layerTestAccountRouting } from "../vanator/accounts/AccountRouting.testkit.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -93,6 +94,7 @@ const makeLayerTest = <E>(
           instances,
           layerTestStores,
           ingestorEventSink,
+          layerTestAccountRouting,
           IdAllocator.layer,
           ThreadCommandExecutor.layer,
           layerGit,
@@ -1020,7 +1022,9 @@ layer("ProviderEventIngestorV2", (it) => {
             ),
         });
         const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2.pipe(
-          Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+          Effect.provide(
+            Layer.fresh(ProviderEventIngestor.layer.pipe(Layer.provide(layerTestAccountRouting))),
+          ),
           Effect.provideService(EventSink.EventSinkV2, gatedSink),
         );
         const terminal = yield* ingestor
@@ -1584,7 +1588,9 @@ layer("ProviderEventIngestorV2", (it) => {
           },
         });
         const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2.pipe(
-          Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+          Effect.provide(
+            Layer.fresh(ProviderEventIngestor.layer.pipe(Layer.provide(layerTestAccountRouting))),
+          ),
           Effect.provideService(EventSink.EventSinkV2, gatedSink),
           Effect.provideService(GitVcsDriver.GitVcsDriver, {
             ...git,
@@ -1688,7 +1694,9 @@ layer("ProviderEventIngestorV2", (it) => {
         });
         let gitReads = 0;
         const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2.pipe(
-          Effect.provide(Layer.fresh(ProviderEventIngestor.layer)),
+          Effect.provide(
+            Layer.fresh(ProviderEventIngestor.layer.pipe(Layer.provide(layerTestAccountRouting))),
+          ),
           Effect.provideService(GitVcsDriver.GitVcsDriver, {
             ...git,
             resolveBranchName: (cwd, refName) => {
