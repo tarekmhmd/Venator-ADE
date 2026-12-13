@@ -1,4 +1,9 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  ProviderInstanceId,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,9 +16,34 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as AccountRouting from "../vanator/accounts/AccountRouting.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+/** The usage-limited run continues on another account. It is a new turn, so the context moves by handoff. */
+export function accountFailoverCommand(
+  thread: ProjectionStore.ProjectionAccountFailoverCandidate,
+  targetInstanceId: string,
+): OrchestrationV2Command {
+  const identity = `${thread.id}:${thread.latestRunId}:${targetInstanceId}`;
+  return {
+    type: "message.dispatch",
+    commandId: CommandId.make(`account-failover:${identity}`),
+    messageId: MessageId.make(`account-failover:${identity}`),
+    threadId: thread.id,
+    accountFailoverFromRunId: thread.latestRunId,
+    modelSelection: {
+      ...thread.modelSelection,
+      instanceId: ProviderInstanceId.make(targetInstanceId),
+    },
+    text: "Continue where you left off. The usage limit on the previous account was reached, so this continues on another account.",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "agent",
+    creationSource: "server",
+  };
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -88,11 +118,12 @@ const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
   event.type.startsWith("provider-session.") ||
   (event.type === "turn-item.updated" && event.payload.type === "error");
 
-const makeSweep = Effect.gen(function* () {
+export const makeSweep = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const routing = yield* AccountRouting.AccountRoutingService;
   const due = DueHint.make();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
@@ -112,7 +143,26 @@ const makeSweep = Effect.gen(function* () {
       snooze: preferences.snoozeLimitedThreads,
     });
     let acted = false;
+    const failedOver = new Set<string>();
+    for (const thread of yield* projections.getAccountFailoverCandidates()) {
+      const decision = yield* routing.chooseFailover(thread.providerInstanceId);
+      if (decision.type !== "switch") continue;
+      // Claimed before dispatch: a rejected or failed continuation is not retried on every sweep.
+      const claimed = yield* routing.claimFailover(`${thread.id}:${thread.latestRunId}`);
+      if (!claimed) continue;
+      acted = true;
+      failedOver.add(thread.id);
+      yield* threads.dispatch(accountFailoverCommand(thread, decision.toInstanceId)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.account-failover.dispatch-failed", {
+            threadId: thread.id,
+            cause,
+          }),
+        ),
+      );
+    }
     for (const thread of candidates) {
+      if (failedOver.has(thread.id)) continue;
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
