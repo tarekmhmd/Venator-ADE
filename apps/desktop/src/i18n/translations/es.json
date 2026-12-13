@@ -1,7 +1,7 @@
 {
   "a3223fcae3349dbc": "VENATOR no pudo iniciarse",
   "eb7a98801da6a8d7": "Este directorio de T3 no está disponible",
-  "64e0499bb84f2dbc": "Introduce la URL raíz de un servidor de desarrollo de T3 Code activo en este dispositivo, en tu LAN o en tu tailnet.",
+  "0532798debb8b359": "Enter the root URL of a running VENATOR development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Introduce la ruta completa de una carpeta de compilación que contenga index.html.",
   "2fcf62b16083c240": "No se pudo guardar la preferencia de interfaz",
   "e65bbe9fcd576a10": "Aceptar",
@@ -12,17 +12,17 @@
     " está disponible. Puede incluir una corrección."
   ],
   "72dea87608e4858d": ["Actualizar a ", ["version"]],
-  "f5d6ce2d99bfd656": [
-    "Descargando ",
+  "0643195f9ebf506e": [
+    "Downloading ",
     ["version"],
-    ". T3 Code se reiniciará cuando termine la descarga."
+    ". VENATOR restarts when the download is done."
   ],
-  "0bd4046617777107": [
-    "Descargando ",
+  "750484e0c0c1759a": [
+    "Downloading ",
     ["version"],
     " (",
     ["percent"],
-    " %). T3 Code se reiniciará cuando termine la descarga."
+    "%). VENATOR restarts when the download is done."
   ],
   "bf2b26aeee1552f1": [
     "La versión ",
@@ -32,15 +32,15 @@
   "518893f91e445430": ["Descargar ", ["version"]],
   "60372d4553a730fd": "Consigue otra versión en la página de versiones.",
   "c53bda742e62e95f": "Abrir versiones",
-  "d9798df2bfdb7606": "La política gestionada de tu organización impidió que T3 Code se iniciara. Envía los detalles de abajo a tu administrador de TI.",
-  "c92718b6fe31d19d": "T3 Code no pudo iniciarse",
+  "be773292522cc9a1": "Your organization's managed policy stopped VENATOR from starting. Send the details below to your IT administrator.",
+  "772c3ef2d7893494": "VENATOR could not start",
   "2a1bb6d6e945a5e9": "Copiar detalles",
   "36376190a4b2e0fa": "Salir",
   "8ac85f6f6b935f15": "El servidor no escribió ninguna salida.",
-  "c7854618856ecd2f": [
-    "Versión ",
+  "2806c0b41c9f11c2": [
+    "Version ",
     ["version"],
-    ". T3 Code lo vuelve a intentar en segundo plano. Registros: ",
+    ". VENATOR tries again in the background. Logs: ",
     ["logDir"]
   ],
   "4f12f349194f1c68": "El backend de WSL sigue sin estar disponible",
