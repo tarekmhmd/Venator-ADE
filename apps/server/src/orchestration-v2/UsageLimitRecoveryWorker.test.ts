@@ -8,8 +8,11 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ProviderInstanceId, type OrchestrationV2Command } from "@t3tools/contracts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AccountRouting from "../vanator/accounts/AccountRouting.ts";
+import type { AccountFailoverDecision } from "../vanator/accounts/AccountPool.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -27,6 +30,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
         Layer.mergeAll(
           Scheduler.layer,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getAccountFailoverCandidates: () => Effect.succeed([]),
             getLimitRecoveryCandidates: () =>
               Clock.currentTimeMillis.pipe(
                 Effect.flatMap((nowMs) => Queue.offer(queries, nowMs - startMs)),
@@ -39,6 +43,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
               ),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({}),
+          Layer.mock(AccountRouting.AccountRoutingService)({}),
           Layer.mock(Orchestrator.OrchestratorV2)({
             streamDomainEvents: Stream.fromQueue(events),
           }),
@@ -103,5 +108,87 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);
     assert.equal(arm?.type, "thread.metadata.update");
+  });
+});
+
+describe("account failover sweep", () => {
+  const candidate: ProjectionStore.ProjectionAccountFailoverCandidate = {
+    id: ThreadId.make("thread:limited"),
+    providerInstanceId: ProviderInstanceId.make("claude-a"),
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("claude-a"),
+      model: "claude-sonnet-5-5",
+    } as never,
+    latestRunId: RunId.make("run:limited"),
+  };
+
+  const sweepWith = (decision: AccountFailoverDecision) => {
+    const dispatched: Array<OrchestrationV2Command> = [];
+    const claimed = new Set<string>();
+    const layer = Layer.mergeAll(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getLimitRecoveryCandidates: () => Effect.succeed([]),
+        getLimitRecoveryWakeAt: () => Effect.succeed(null),
+        getAccountFailoverCandidates: () => Effect.succeed([candidate]),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        dispatch: ((command: OrchestrationV2Command) => {
+          dispatched.push(command);
+          return Effect.void;
+        }) as never,
+      }),
+      Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed({
+          autoResumeLimitedThreads: false,
+          snoozeLimitedThreads: false,
+        } as never),
+        streamChanges: Stream.never,
+      }),
+      Layer.mock(AccountRouting.AccountRoutingService)({
+        chooseFailover: () => Effect.succeed(decision),
+        claimFailover: (key: string) =>
+          Effect.sync(() => {
+            const fresh = !claimed.has(key);
+            claimed.add(key);
+            return fresh;
+          }),
+      }),
+    );
+    return { dispatched, layer };
+  };
+
+  it.effect("moves a usage-limited run to the eligible account once, not once per sweep", () => {
+    const { dispatched, layer } = sweepWith({
+      type: "switch",
+      toInstanceId: "claude-b",
+      rejected: [],
+    });
+    return Effect.gen(function* () {
+      const sweep = yield* UsageLimitRecoveryWorker.makeSweep;
+      yield* sweep();
+      yield* sweep();
+      assert.equal(dispatched.length, 1);
+      const [command] = dispatched;
+      assert.equal(command?.type, "message.dispatch");
+      if (command?.type !== "message.dispatch") return;
+      assert.equal(command.accountFailoverFromRunId, "run:limited");
+      assert.equal(command.threadId, "thread:limited");
+      assert.equal(command.modelSelection?.instanceId, "claude-b");
+      assert.equal(command.createdBy, "agent");
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("dispatches nothing when no other account is eligible", () => {
+    const { dispatched, layer } = sweepWith({
+      type: "stay",
+      reason: "no-eligible-account",
+      rejected: [{ instanceId: "claude-b", reason: "auth-blocked" }],
+    });
+    return Effect.gen(function* () {
+      const sweep = yield* UsageLimitRecoveryWorker.makeSweep;
+      yield* sweep();
+      assert.equal(dispatched.length, 0);
+    }).pipe(Effect.scoped, Effect.provide(layer));
   });
 });
