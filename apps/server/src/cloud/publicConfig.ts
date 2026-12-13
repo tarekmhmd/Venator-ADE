@@ -1,7 +1,9 @@
 import {
   connectLoopbackRedirectUri,
   CONNECT_OAUTH_SCOPES,
-  DEFAULT_HOSTED_APP_URL,
+  HOSTED_APP_NOT_CONFIGURED_MESSAGE,
+  LEGACY_HOSTED_APP_URL_ENV,
+  VENATOR_HOSTED_APP_URL_ENV,
 } from "@t3tools/shared/connectAuth";
 import { clerkFrontendApiUrlFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
@@ -9,11 +11,11 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 
 declare const __T3CODE_BUILD_RELAY_URL__: string | undefined;
-declare const __T3CODE_BUILD_CHANNEL__: "nightly" | "latest" | undefined;
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
 declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
@@ -110,23 +112,32 @@ function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
 
 export const relayUrlConfig = makeRelayUrlConfig();
 
-export const hostedAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
-  DEFAULT_HOSTED_APP_URL,
-).pipe(Config.mapEffect(validateHostedAppUrl));
-
-const NIGHTLY_HOSTED_APP_URL = "https://nightly.app.t3.codes";
-
 /**
- * Where agent sign-ins on the T3 Connect address are approved. A nightly build defaults to the
- * nightly hosted app, which ships the same approval page; app.t3.codes serves stable.
+ * The configured hosted service address. There is no default: when neither variable is set this
+ * fails with the setup message, so nothing contacts a hosted service unless one is configured.
  */
-export const agentApprovalAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
-  typeof __T3CODE_BUILD_CHANNEL__ !== "undefined" && __T3CODE_BUILD_CHANNEL__ === "nightly"
-    ? NIGHTLY_HOSTED_APP_URL
-    : DEFAULT_HOSTED_APP_URL,
-).pipe(Config.mapEffect(validateHostedAppUrl));
+const hostedAppUrlSource = Config.all([
+  Config.option(Config.NonEmptyString(VENATOR_HOSTED_APP_URL_ENV)),
+  Config.option(Config.NonEmptyString(LEGACY_HOSTED_APP_URL_ENV)),
+]).pipe(
+  Config.mapEffect(([venator, legacy]) => {
+    const value = Option.getOrUndefined(venator) ?? Option.getOrUndefined(legacy);
+    return value === undefined
+      ? Effect.fail(
+          new Config.ConfigError(
+            new Schema.SchemaError(
+              new SchemaIssue.InvalidValue({ message: HOSTED_APP_NOT_CONFIGURED_MESSAGE }),
+            ),
+          ),
+        )
+      : Effect.succeed(value.trim());
+  }),
+);
+
+export const hostedAppUrlConfig = hostedAppUrlSource.pipe(Config.mapEffect(validateHostedAppUrl));
+
+/** Where agent sign-ins are approved. Configured the same way as the hosted app address. */
+export const agentApprovalAppUrlConfig = hostedAppUrlConfig;
 
 function validateHostedAppUrl(value: string) {
   try {
