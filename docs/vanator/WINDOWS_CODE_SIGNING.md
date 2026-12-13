@@ -3,7 +3,7 @@
 ## Current Status
 
 - **Signing Pipeline:** Already wired in [scripts/build-desktop-artifact.ts](../../scripts/build-desktop-artifact.ts) (`AzureTrustedSigningOptionsConfig`, lines 1642–1655; `winConfig.azureSignOptions`, lines 3042–3044; `signExts: [".node", ".dll"]`, line 3038) and [.github/workflows/release-desktop.yml](../../.github/workflows/release-desktop.yml) (lines 612–674).
-- **Repository Credentials (`tarekmhmd/Venator-AGE`):** **Not configured** (`gh secret list` reports 0 secrets).
+- **Repository Credentials (`tarekmhmd/Venator-ADE`):** **Not configured** (`gh secret list` reports 0 secrets).
 - **Current Build Output Status:** **UNSIGNED (`NotSigned`)**. All local and CI release-candidate builds explicitly record `Get-AuthenticodeSignature` status in `lifecycle-report.json` so unsigned builds are never misreported as signed.
 
 ---
@@ -28,7 +28,7 @@ Default digest and timestamping (RFC 3161):
 
 ## Owner Actions Required to Close Gate 2
 
-To produce a signed production V1.0.0 release without SmartScreen / Smart App Control warnings, the project owner must provision an Azure Trusted Signing account and add these **7 GitHub Actions secrets** to `tarekmhmd/Venator-AGE`:
+To produce a signed production V1.0.0 release without SmartScreen / Smart App Control warnings, the project owner must provision an Azure Trusted Signing account and add these **7 GitHub Actions secrets** to `tarekmhmd/Venator-ADE`:
 
 | Secret Name                                      | Purpose                                                                                               |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
