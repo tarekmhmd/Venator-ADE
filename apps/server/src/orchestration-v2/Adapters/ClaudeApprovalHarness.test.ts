@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- fixture creates a real SQLite file and cleans up its temp directory.
 // Approval harness: permission persistence, revocation, subagent scope, repeated grants, and
 // fail-closed behavior. Mock/fixture only. The VanatorStore runs on a file-backed SQLite database
 // under the validation root, and each "restart" opens a new connection and a new store instance.
