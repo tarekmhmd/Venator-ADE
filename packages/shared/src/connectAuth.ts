@@ -7,7 +7,26 @@ const CONNECT_LOOPBACK_CALLBACK_PATH = "/callback";
 
 const CONNECT_AUTHORIZE_PATH = "/connect";
 
-export const DEFAULT_HOSTED_APP_URL = "https://app.t3.codes";
+/**
+ * The environment variable that names the hosted service. VENATOR has no built-in default: until
+ * an address is configured, nothing contacts a hosted service.
+ */
+export const VENATOR_HOSTED_APP_URL_ENV = "VENATOR_HOSTED_APP_URL";
+/** Read after `VENATOR_HOSTED_APP_URL` so existing T3CODE_* configuration keeps working. */
+export const LEGACY_HOSTED_APP_URL_ENV = "T3CODE_HOSTED_APP_URL";
+
+/** The hosted service address from the environment, or undefined when none is configured. */
+export function hostedAppUrlFromEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const value = env[VENATOR_HOSTED_APP_URL_ENV]?.trim() || env[LEGACY_HOSTED_APP_URL_ENV]?.trim();
+  return value ? value : undefined;
+}
+
+/** What a user sees when a feature needs the hosted service and none is configured. */
+export const HOSTED_APP_NOT_CONFIGURED_MESSAGE =
+  `This feature needs a hosted service. Set ${VENATOR_HOSTED_APP_URL_ENV} to its https address to enable it. ` +
+  "VENATOR does not contact any hosted service unless one is configured.";
 
 export const CONNECT_OAUTH_SCOPES = ["openid", "profile", "email", "offline_access"] as const;
 
