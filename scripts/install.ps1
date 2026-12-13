@@ -1,7 +1,7 @@
 # Installs the VENATOR CLI from a GitHub Release archive on Windows. Needs
 # only PowerShell 5.1+; no Node, npm, or compiler.
 #
-#   irm https://t3.codes/install.ps1 | iex
+#   .\scripts\install.ps1   (from a checkout of this repository)
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
