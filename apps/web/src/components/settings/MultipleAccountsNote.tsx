@@ -7,7 +7,7 @@ import { serverEnvironment } from "../../state/server";
 import { Alert, AlertDescription } from "../ui/alert";
 
 const MULTIPLE_ACCOUNTS_FAQ_URL =
-  "https://github.com/tarekmhmd/Venator-AGE/blob/venator/standalone/docs/VENATOR.md#accounts-and-data";
+  "https://github.com/tarekmhmd/Venator-ADE/blob/venator/standalone/docs/VENATOR.md#accounts-and-data";
 
 const PROVIDER_NAMES = new Map<string, string>([
   ["codex", "Codex"],
