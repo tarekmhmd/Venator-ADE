@@ -284,6 +284,10 @@ import {
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
 
+// Persistent grants stay off until a user-facing revocation exists. While off, "Always allow in this
+// project" is not offered, no grant is read or written, and "always" degrades to a session approval.
+const CLAUDE_PERSISTENT_TOOL_GRANTS_ENABLED = false;
+
 // A persistent approval covers file tools only. A grant cannot see what a shell command will do, so
 // shell approvals stay per call and the destructive checks still see every command.
 const CLAUDE_PERSISTABLE_TOOLS: ReadonlySet<string> = new Set([
@@ -14613,6 +14617,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             hostPlatform,
           );
           const persistKey: VanatorStore.ToolGrantKey | null =
+            CLAUDE_PERSISTENT_TOOL_GRANTS_ENABLED &&
             persistentGrants !== undefined &&
             workspaceKey !== null &&
             claudeToolCanPersistApproval(toolName)
