@@ -215,6 +215,7 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as VanatorStore from "../../vanator/policy/VanatorStore.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
@@ -282,6 +283,38 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
+
+// A persistent approval covers file tools only. A grant cannot see what a shell command will do, so
+// shell approvals stay per call and the destructive checks still see every command.
+const CLAUDE_PERSISTABLE_TOOLS: ReadonlySet<string> = new Set([
+  "Read",
+  "Glob",
+  "Grep",
+  "Edit",
+  "Write",
+  "MultiEdit",
+]);
+
+export const claudeToolCanPersistApproval = (toolName: string): boolean =>
+  CLAUDE_PERSISTABLE_TOOLS.has(toolName);
+
+// Canonical workspace a grant applies to. Null means no grant is possible.
+export function claudeToolWorkspaceKey(
+  cwd: string | null,
+  path: Path.Path,
+  platform: string,
+): string | null {
+  if (cwd === null || cwd.trim() === "") return null;
+  const resolved = path.resolve(cwd);
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+const CLAUDE_PERSISTABLE_TOOL_OPTIONS = [
+  { decision: "accept", label: "Approve" },
+  { decision: "acceptForSession", label: "Always allow this session" },
+  { decision: "acceptAlways", label: "Always allow in this project" },
+  { decision: "decline", label: "Decline" },
+] satisfies ReadonlyArray<ProviderApprovalOption>;
 /** The query exited before the turn attached, so the prompt was never offered. */
 export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
   "Claude provider query ended before the turn could start.";
@@ -5378,6 +5411,8 @@ export function claudeApprovalPresentation(input: {
     Parameters<CanUseTool>[2],
     "decisionReason" | "matchedAskRule" | "suppressAlwaysAllowRule"
   >;
+  /** True when this call's tool may take a persistent approval in this workspace. */
+  readonly persistable?: boolean;
 }): {
   readonly reason?: string;
   readonly fullAccessOverride?: ProviderApprovalFullAccessOverride;
@@ -5401,7 +5436,9 @@ export function claudeApprovalPresentation(input: {
     ...(fullAccessOverride === undefined ? {} : { fullAccessOverride }),
     ...(input.callbackOptions.suppressAlwaysAllowRule === true
       ? { options: CLAUDE_NO_STANDING_GRANT_OPTIONS }
-      : {}),
+      : input.persistable === true
+        ? { options: CLAUDE_PERSISTABLE_TOOL_OPTIONS }
+        : {}),
   };
 }
 
@@ -6750,6 +6787,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // `onElicitation` shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  // Without the store, no persistent approval exists and every file-tool call asks: fail closed.
+  const persistentGrants = Option.getOrUndefined(
+    yield* Effect.serviceOption(VanatorStore.VanatorStore),
+  );
+  const hostPlatform = yield* HostProcess.Platform;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
@@ -6778,7 +6820,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     adapterOptions.environment,
   ).pipe(Effect.provideService(Path.Path, path));
   const hostEnvironment = yield* HostProcess.Environment;
-  const hostPlatform = yield* HostProcess.Platform;
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
@@ -14564,6 +14605,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
+          // A persistent approval is checked after the destructive checks above, so it never
+          // skips them. Each check reads the store, so a revocation applies to the next call.
+          const workspaceKey = claudeToolWorkspaceKey(
+            context.input.runtimePolicy.cwd,
+            path,
+            hostPlatform,
+          );
+          const persistKey: VanatorStore.ToolGrantKey | null =
+            persistentGrants !== undefined &&
+            workspaceKey !== null &&
+            claudeToolCanPersistApproval(toolName)
+              ? { provider: CLAUDE_PROVIDER, workspaceKey, toolName }
+              : null;
+          if (persistKey !== null && persistentGrants !== undefined) {
+            // A store error counts as no grant, so the call prompts instead of being allowed.
+            const granted = yield* persistentGrants
+              .hasToolApproval(persistKey)
+              .pipe(Effect.orElseSucceed(() => false));
+            if (granted) {
+              yield* persistentGrants.recordToolApprovalUse(persistKey).pipe(Effect.ignore);
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                toolUseID: callbackOptions.toolUseID,
+                decisionClassification: "user_permanent",
+              } satisfies PermissionResult;
+            }
+          }
+
           const requestKind = providerRequestKindFromClaudeTool(toolName);
           // The user approves the command itself; Claude's title and description only summarize it.
           const command = inputRecordValue(nativeToolInput, "command");
@@ -14583,6 +14653,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
               callbackOptions,
+              persistable: persistKey !== null,
             }),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
@@ -14630,9 +14701,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
+          // "Always" persists only for a persistable file tool in a known workspace. Anywhere else
+          // it is a one-time approval, and a failed write also approves this call only.
+          let effectiveResolution = resolvedDecision;
+          if (resolvedDecision.decision === "acceptAlways") {
+            effectiveResolution = { ...resolvedDecision, decision: "accept" };
+            if (persistKey !== null && persistentGrants !== undefined) {
+              const stored = yield* persistentGrants.grantToolApproval(persistKey).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+              if (!stored) {
+                yield* Effect.logWarning(
+                  "Could not store a persistent tool approval; this call was approved once.",
+                  { toolName },
+                );
+              }
+            }
+          }
+
           return permissionResultFromDecision({
             toolName,
-            ...resolvedDecision,
+            ...effectiveResolution,
             toolInput,
             toolUseID: callbackOptions.toolUseID,
             managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
