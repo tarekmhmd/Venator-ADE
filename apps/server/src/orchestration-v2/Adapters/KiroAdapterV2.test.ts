@@ -1192,7 +1192,7 @@ describe("Kiro permission policy", () => {
     options,
   });
 
-  it("never lets a policy approval persist Kiro's workspace-wide allow_always", () => {
+  it("lets a policy approval persist Kiro's workspace-wide allow_always only under Full access", () => {
     const fullAccess = policy({ runtimeMode: "full-access" });
     assert.equal(
       kiroPermissionDisposition(
@@ -1204,16 +1204,54 @@ describe("Kiro permission policy", () => {
       ),
       "allow",
     );
-    // With no one-time choice, approving would save a rule beyond the thread,
-    // so the request goes to the user, whose card can still allow it.
+    // Full access already lets every operation run, so with no one-time choice
+    // policy answers with Kiro's only affirmative one instead of asking.
     const alwaysOnly = writeRequest([
       { optionId: "always-accept", name: "Always allow", kind: "allow_always" },
       { optionId: "reject", name: "Deny", kind: "reject_once" },
     ]);
-    assert.equal(kiroPermissionDisposition(fullAccess, alwaysOnly), "ask");
+    assert.equal(kiroPermissionDisposition(fullAccess, alwaysOnly), "allow");
+    // A blank one-time id names no choice, so it does not count as one.
+    const blankOnce = writeRequest([
+      { optionId: " ", name: "Allow", kind: "allow_once" },
+      { optionId: "always-accept", name: "Always allow", kind: "allow_always" },
+    ]);
+    assert.equal(kiroPermissionDisposition(fullAccess, blankOnce), "allow");
+    // Below Full access a saved rule would grant more than the thread's policy,
+    // so the request goes to the user, whose card can still allow it.
+    const neverAsk = policy({
+      runtimeMode: "approval-required",
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
+    assert.equal(kiroPermissionDisposition(neverAsk, alwaysOnly), "ask");
+    assert.equal(kiroPermissionDisposition(neverAsk, blankOnce), "ask");
     assert.deepEqual(
       kiroApprovalOptions(alwaysOnly).map((option) => option.decision),
       ["acceptForSession", "decline", "cancel"],
+    );
+  });
+
+  it("does not turn a policy approval into a card when Kiro offers nothing to approve with", () => {
+    const rejectOnly = writeRequest([{ optionId: "reject", name: "Deny", kind: "reject_once" }]);
+    // A card could only deny or cancel; the shared handler answers it as cancelled.
+    assert.equal(
+      kiroPermissionDisposition(policy({ runtimeMode: "full-access" }), rejectOnly),
+      "allow",
+    );
+    // Reads and calls of unknown kind follow the same rule.
+    const unknownKind: EffectAcpSchema.RequestPermissionRequest = {
+      sessionId: "session-1",
+      toolCall: { toolCallId: "call-2", title: "Run a tool" },
+      options: [{ optionId: "accept", name: "Allow", kind: "allow_once" }],
+    };
+    assert.equal(
+      kiroPermissionDisposition(policy({ runtimeMode: "full-access" }), unknownKind),
+      "allow",
+    );
+    assert.equal(
+      kiroPermissionDisposition(policy({ runtimeMode: "approval-required" }), unknownKind),
+      "ask",
     );
   });
 });
