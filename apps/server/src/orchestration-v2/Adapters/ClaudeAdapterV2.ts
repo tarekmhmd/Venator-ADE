@@ -4293,6 +4293,8 @@ export interface ClaudeRuntimeQueryPolicy {
 interface ClaudeBypassAvailability {
   readonly bypassDisabled: boolean;
   readonly autoDisabled: boolean;
+  /** The settings that turn bypass off; the broadest one when several do. */
+  readonly bypassDisabledBy?: ProviderRuntimeModeLimitReason;
   /** The settings that turn auto mode off; the broadest one when several do. */
   readonly autoDisabledBy?: ProviderRuntimeModeLimitReason;
 }
@@ -4476,6 +4478,81 @@ const CLAUDE_AUTO_DISABLED_BY_ORDER = [
   "project-settings",
 ] as const satisfies ReadonlyArray<ProviderRuntimeModeLimitReason>;
 
+/** Claude names settings or configuration when a policy forbids the mode. */
+function isClaudeBypassRefusal(error: ClaudeAgentSdkQueryRunnerError): boolean {
+  return /\bdisabled\b/i.test(String((error.cause as Error | undefined)?.message ?? error.cause));
+}
+
+function claudeSettingsLimitReason(source: string): ProviderRuntimeModeLimitReason {
+  switch (source) {
+    case "managed":
+      return "managed-settings";
+    case "user":
+      return "user-settings";
+    case "project":
+    case "local":
+      return "project-settings";
+    default:
+      return "settings";
+  }
+}
+
+/**
+ * Why a full-access turn still asks, or null when it runs with bypass permissions. The first
+ * matching cause wins: settings, then launch arguments, then a failed return from plan mode.
+ */
+export function claudeFullAccessDowngradeReason(input: {
+  readonly policyMode: PermissionMode;
+  readonly availability?: Pick<ClaudeBypassAvailability, "bypassDisabled" | "bypassDisabledBy">;
+  readonly settingsUnreadable?: boolean;
+  readonly requestedMode: PermissionMode;
+  readonly restoreFailed: boolean;
+}): string | null {
+  if (input.policyMode !== "bypassPermissions") {
+    if (input.settingsUnreadable === true) {
+      return "a Claude settings file could not be read, so bypass permissions could not be confirmed";
+    }
+    switch (input.availability?.bypassDisabledBy) {
+      case "managed-settings":
+        return "your organization's Claude settings set disableBypassPermissionsMode";
+      case "user-settings":
+        return "your Claude settings set disableBypassPermissionsMode";
+      case "project-settings":
+        return "this project's Claude settings set disableBypassPermissionsMode";
+      default:
+        return "Claude settings set disableBypassPermissionsMode";
+    }
+  }
+  if (input.requestedMode !== "bypassPermissions") {
+    return `the Claude launch arguments set --permission-mode ${input.requestedMode}`;
+  }
+  return input.restoreFailed
+    ? "Claude could not switch back to bypass permissions after plan mode"
+    : null;
+}
+
+/** One line per tool-permission decision. Tool input and CLI reason text stay out of the log. */
+const logClaudeToolDecision = (decision: {
+  readonly decision: "allowed" | "held" | "denied";
+  readonly reason: string;
+  readonly toolName: string;
+  readonly toolUseID: string;
+  readonly agentID?: string | undefined;
+  readonly permissionMode?: PermissionMode | undefined;
+}) => Effect.logInfo("orchestration-v2.claude-tool-decision", decision);
+
+/** Settles when the SDK withdraws its request. */
+const awaitClaudeAbort = (signal: AbortSignal) =>
+  Effect.callback<null>((resume) => {
+    if (signal.aborted) {
+      resume(Effect.succeed(null));
+      return;
+    }
+    const onAbort = () => resume(Effect.succeed(null));
+    signal.addEventListener("abort", onAbort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort));
+  });
+
 /**
  * Which of Claude's permission modes its settings turn off for `cwd`, read from the settings
  * files without starting Claude. A setting cannot say what Claude decides at start-up, so a mode
@@ -4528,19 +4605,28 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
     }
     for (const { source, settings } of resolved.sources) {
       if (!claudeBypassAvailability(settings).autoDisabled) continue;
-      autoDisabledBy.add(
-        source === "managed"
-          ? "managed-settings"
-          : source === "user"
-            ? "user-settings"
-            : source === "project" || source === "local"
-              ? "project-settings"
-              : "settings",
-      );
+      autoDisabledBy.add(claudeSettingsLimitReason(source));
     }
     const autoDisabled = sources.some((source) => source.autoDisabled);
+    const bypassDisabledBy = new Set<ProviderRuntimeModeLimitReason>();
+    if (claudeBypassAvailability(remote).bypassDisabled) bypassDisabledBy.add("managed-settings");
+    if ([home, launch].some((source) => claudeBypassAvailability(source).bypassDisabled)) {
+      bypassDisabledBy.add("user-settings");
+    }
+    for (const { source, settings } of resolved.sources) {
+      if (!claudeBypassAvailability(settings).bypassDisabled) continue;
+      bypassDisabledBy.add(claudeSettingsLimitReason(source));
+    }
+    const bypassDisabled = sources.some((source) => source.bypassDisabled);
     return {
-      bypassDisabled: sources.some((source) => source.bypassDisabled),
+      bypassDisabled,
+      ...(bypassDisabled
+        ? {
+            bypassDisabledBy:
+              CLAUDE_AUTO_DISABLED_BY_ORDER.find((reason) => bypassDisabledBy.has(reason)) ??
+              ("settings" as const),
+          }
+        : {}),
       autoDisabled,
       ...(autoDisabled
         ? {
@@ -6283,6 +6369,8 @@ interface ClaudeLiveQueryContext {
   readonly startedWithApiModelId: string;
   readonly closed: Deferred.Deferred<void, never>;
   lastTurn: ActiveClaudeTurnContext | null;
+  /** Set while the live process is left on "default" because returning to bypass failed. */
+  bypassRestoreFailure?: "transient" | "refused" | undefined;
   // "early" echoes on the first frame; "acknowledged" confirms uuid acceptance, but resume turns can still precede the prompt.
   promptEchoMode: "unknown" | "acknowledged" | "early" | "result_only";
   // What the CLI was asked for; launch arguments can make it differ from the thread's mode.
@@ -6827,7 +6915,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
-  const announcedBypassDowngrades = new Set<ThreadId>();
+  const announcedBypassDowngrades = new Set<string>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
   // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
@@ -7119,6 +7207,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // A worktree handoff changes the project settings even within one session.
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
           null;
+        // Working directories whose bypass settings could not be read, for the thread notice.
+        const unreadableBypassSettings = new Set<string | null>();
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
@@ -7142,11 +7232,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }),
             );
             if (Option.isNone(resolved)) {
+              unreadableBypassSettings.add(cwd);
               return claudeRuntimeQueryPolicyForRuntimePolicy(turnInput.runtimePolicy, {
                 bypassDisabled: true,
                 autoDisabled: false,
               });
             }
+            unreadableBypassSettings.delete(cwd);
             bypassCache = { cwd, availability: resolved.value };
           }
           return claudeRuntimeQueryPolicyForRuntimePolicy(
@@ -14421,20 +14513,79 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* handleRoutedSdkMessage(input);
         });
 
+        // Permission requests that arrived between turns, waiting for one to show their card on.
+        const turnWaiters = new Set<Deferred.Deferred<ActiveClaudeTurnContext>>();
         const canUseToolEffect = Effect.fn("ClaudeAdapterV2.canUseTool")(function* (
           toolName: Parameters<CanUseTool>[0],
           toolInput: Parameters<CanUseTool>[1],
           callbackOptions: Parameters<CanUseTool>[2],
           options?: { readonly startToolCall?: boolean },
         ) {
-          const context = yield* Ref.get(activeTurn);
-          if (context === null) {
+          const decisionLog = {
+            toolName,
+            toolUseID: callbackOptions.toolUseID,
+            agentID: callbackOptions.agentID,
+          };
+          let current = yield* Ref.get(activeTurn);
+          if (current === null) {
+            // A background sub-agent can ask after its turn ended. The policy of that turn still
+            // answers what needs no person; anything else waits for the thread's next turn.
+            const live = yield* Ref.get(queryContext);
+            const last = live === null || live.stopping ? null : live.lastTurn;
+            if (last !== null && options?.startToolCall !== false) {
+              if (
+                toolName !== "AskUserQuestion" &&
+                toolName !== "ExitPlanMode" &&
+                last.input.runtimePolicy.interactionMode !== "plan" &&
+                !requiresClaudeApproval(last)
+              ) {
+                yield* logClaudeToolDecision({
+                  ...decisionLog,
+                  decision: "allowed",
+                  reason: "policy_allows_between_turns",
+                  permissionMode: last.queryPolicy.permissionMode,
+                });
+                return {
+                  behavior: "allow",
+                  updatedInput: toolInput,
+                  toolUseID: callbackOptions.toolUseID,
+                } satisfies PermissionResult;
+              }
+              yield* logClaudeToolDecision({
+                ...decisionLog,
+                decision: "held",
+                reason: "waiting_for_next_turn",
+                permissionMode: last.queryPolicy.permissionMode,
+              });
+              const waiter = yield* Deferred.make<ActiveClaudeTurnContext>();
+              turnWaiters.add(waiter);
+              const next = yield* Effect.raceFirst(
+                Deferred.await(waiter),
+                awaitClaudeAbort(callbackOptions.signal),
+              ).pipe(Effect.ensuring(Effect.sync(() => turnWaiters.delete(waiter))));
+              current = next?.nativeThreadId === last.nativeThreadId ? next : null;
+            }
+          }
+          if (current === null) {
+            yield* logClaudeToolDecision({
+              ...decisionLog,
+              decision: "denied",
+              reason: "no_active_turn",
+            });
             return {
               behavior: "deny",
               message: "Claude V2 adapter has no active turn for this tool request.",
               toolUseID: callbackOptions.toolUseID,
             } satisfies PermissionResult;
           }
+          const context = current;
+          const logDecision = (decision: "allowed" | "held" | "denied", reason: string) =>
+            logClaudeToolDecision({
+              ...decisionLog,
+              decision,
+              reason,
+              permissionMode: context.queryPolicy.permissionMode,
+            });
 
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
@@ -14478,6 +14629,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (toolName === "AskUserQuestion") {
+            yield* logDecision("held", "user_question");
             const questions = claudeUserInputQuestions(nativeToolInput);
             const artifacts = yield* buildApprovalRequestArtifacts({
               context,
@@ -14548,6 +14700,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (toolName === "ExitPlanMode") {
+            yield* logDecision("denied", "plan_captured");
             const markdown = claudeProposedPlan(nativeToolInput);
             if (markdown !== null && heldToolUseIds(context).has(nativeRequestId)) {
               heldProposedPlansByToolUseId.set(nativeRequestId, markdown);
@@ -14571,6 +14724,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
           ) {
+            yield* logDecision("denied", "plan_mode_approvals_disabled");
             return {
               behavior: "deny",
               message:
@@ -14580,6 +14734,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (!requiresClaudeApproval(context)) {
+            yield* logDecision("allowed", "policy");
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -14602,6 +14757,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               safetyReason === "This shell -c script runs rm and could not be checked" ||
               safetyReason === "A permission rule denies a command in this shell -c script")
           ) {
+            yield* logDecision("denied", "removal_safety_check");
             return {
               behavior: "deny",
               message: `Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: ${safetyReason}`,
@@ -14630,6 +14786,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               .pipe(Effect.orElseSucceed(() => false));
             if (granted) {
               yield* persistentGrants.recordToolApprovalUse(persistKey).pipe(Effect.ignore);
+              yield* logDecision("allowed", "persistent_grant");
               return {
                 behavior: "allow",
                 updatedInput: toolInput,
@@ -14639,6 +14796,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
           }
 
+          yield* logDecision(
+            "held",
+            context.queryPolicy.permissionMode !== "bypassPermissions"
+              ? "policy_requires_approval"
+              : callbackOptions.matchedAskRule !== undefined
+                ? "ask_rule"
+                : "provider_check",
+          );
           const requestKind = providerRequestKindFromClaudeTool(toolName);
           // The user approves the command itself; Claude's title and description only summarize it.
           const command = inputRecordValue(nativeToolInput, "command");
@@ -15364,20 +15529,39 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
-            if (existing.permissionMode === "plan" && existing.openedPermissionMode !== "plan") {
-              existing.permissionMode = yield* existing.query
-                .setPermissionMode(existing.openedPermissionMode)
-                .pipe(
-                  Effect.as(existing.openedPermissionMode),
-                  Effect.catchTags({
-                    ClaudeAgentSdkQueryRunnerError: (error) =>
-                      existing.openedPermissionMode === "bypassPermissions"
-                        ? existing.query
-                            .setPermissionMode("default")
-                            .pipe(Effect.as("default" as const))
-                        : Effect.fail(error),
-                  }),
-                );
+            // A failure that was not a policy refusal is tried again on each later turn.
+            if (
+              (existing.permissionMode === "plan" && existing.openedPermissionMode !== "plan") ||
+              existing.bypassRestoreFailure === "transient"
+            ) {
+              const restore = existing.query.setPermissionMode(existing.openedPermissionMode);
+              existing.permissionMode = yield* restore.pipe(
+                Effect.catchTags({
+                  ClaudeAgentSdkQueryRunnerError: (error) =>
+                    isClaudeBypassRefusal(error) ? Effect.fail(error) : restore,
+                }),
+                Effect.map(() => {
+                  existing.bypassRestoreFailure = undefined;
+                  return existing.openedPermissionMode;
+                }),
+                Effect.catchTags({
+                  ClaudeAgentSdkQueryRunnerError: (error) => {
+                    if (existing.openedPermissionMode !== "bypassPermissions") {
+                      return Effect.fail(error);
+                    }
+                    const failure = isClaudeBypassRefusal(error) ? "refused" : "transient";
+                    existing.bypassRestoreFailure = failure;
+                    return Effect.logWarning("orchestration-v2.claude-bypass-restore-failed", {
+                      threadId: turnInput.threadId,
+                      kind: failure,
+                      cause: error,
+                    }).pipe(
+                      Effect.andThen(existing.query.setPermissionMode("default")),
+                      Effect.as("default" as const),
+                    );
+                  },
+                }),
+              );
             }
             if ((yield* Ref.get(queryContext)) === existing && !existing.stopping) {
               return existing;
@@ -16044,6 +16228,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 querySession.lastTurn = context;
                 return [true, current];
               });
+              if (attached) {
+                yield* Effect.forEach(turnWaiters, (waiter) => Deferred.succeed(waiter, context), {
+                  discard: true,
+                });
+              }
               if (!attached) {
                 yield* Ref.update(activeTurn, (current) => (current === context ? null : current));
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -16054,21 +16243,37 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     : { cause: querySession.exitCause }),
                 });
               }
+              const downgradeReason =
+                permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) ===
+                "bypassPermissions"
+                  ? claudeFullAccessDowngradeReason({
+                      policyMode: context.queryPolicy.permissionMode,
+                      ...(bypassCache === null ? {} : { availability: bypassCache.availability }),
+                      settingsUnreadable: unreadableBypassSettings.has(turnInput.runtimePolicy.cwd),
+                      requestedMode: querySession.requestedPermissionMode,
+                      restoreFailed: querySession.bypassRestoreFailure !== undefined,
+                    })
+                  : null;
+              if (downgradeReason !== null) {
+                yield* Effect.logWarning("orchestration-v2.claude-full-access-downgraded", {
+                  threadId: turnInput.threadId,
+                  cwd: turnInput.runtimePolicy.cwd,
+                  reason: downgradeReason,
+                });
+              }
+              const downgradeKey = `${turnInput.threadId}\u0000${downgradeReason}`;
               if (
                 !isClaudeProviderContinuationTurn(turnInput) &&
-                permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) ===
-                  "bypassPermissions" &&
-                context.queryPolicy.permissionMode !== "bypassPermissions" &&
-                !announcedBypassDowngrades.has(turnInput.threadId)
+                downgradeReason !== null &&
+                !announcedBypassDowngrades.has(downgradeKey)
               ) {
-                announcedBypassDowngrades.add(turnInput.threadId);
+                announcedBypassDowngrades.add(downgradeKey);
                 if (announcedBypassDowngrades.size > 1000) {
                   const oldest = announcedBypassDowngrades.values().next().value;
                   if (oldest !== undefined) announcedBypassDowngrades.delete(oldest);
                 }
                 const nativeItemId = `bypass-policy-downgrade:${context.providerTurnId}`;
-                const notice =
-                  "T3 could not confirm Claude bypass permissions here, so Full access is running with approval checks.";
+                const notice = `Full access is running with approval checks: ${downgradeReason}.`;
                 yield* emitProviderEvent({
                   type: "turn_item.updated",
                   driver: CLAUDE_PROVIDER,
