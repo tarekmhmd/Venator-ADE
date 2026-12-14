@@ -27,6 +27,8 @@ export type RuntimeModeReasonCode =
   | "unknown-mode-in-import"
   /** An external MCP client approved for read-only access, or with no stored ceiling. */
   | "client-access-ceiling"
+  /** The thread's user changed the mode after it was created. */
+  | "changed-after-creation"
   /** The provider does not offer the mode that was requested. */
   | `provider-does-not-offer-${RuntimeMode}`;
 
@@ -77,6 +79,8 @@ export function resolveEffectiveRuntimeMode(input: {
   readonly caps?: ReadonlyArray<RuntimeModeCap | undefined> | undefined;
   readonly supported?: ReadonlyArray<RuntimeMode> | undefined;
   readonly inheritedFromParent?: boolean | undefined;
+  /** `safest` runs a mode the provider lacks as `approval-required`, as turns always have. */
+  readonly stepDown?: "broadest" | "safest" | undefined;
 }): RuntimeModeResolution {
   let effective = input.requested;
   let reason: RuntimeModeReasonCode = "none";
@@ -88,7 +92,8 @@ export function resolveEffectiveRuntimeMode(input: {
   }
   const supported = input.supported;
   if (supported !== undefined && supported.length > 0 && !supported.includes(effective)) {
-    const offered = broadestRuntimeModeWithin(supported, effective);
+    const offered =
+      input.stepDown === "safest" ? undefined : broadestRuntimeModeWithin(supported, effective);
     reason = `provider-does-not-offer-${effective}`;
     effective = offered ?? "approval-required";
   }
@@ -97,3 +102,20 @@ export function resolveEffectiveRuntimeMode(input: {
   }
   return { requested: input.requested, effective, reason };
 }
+
+/**
+ * What a tool that starts a thread returns, so a mode lower than the one asked for is never
+ * silent. Optional: a thread started in a linked environment may predate the fields.
+ */
+export const RuntimeModeResolutionFields = {
+  requestedRuntimeMode: Schema.optional(RuntimeMode),
+  effectiveRuntimeMode: Schema.optional(RuntimeMode),
+  runtimeModeReason: Schema.optional(RuntimeModeReason),
+};
+
+/** The result fields for `resolution`. */
+export const runtimeModeResolutionResult = (resolution: RuntimeModeResolution) => ({
+  requestedRuntimeMode: resolution.requested,
+  effectiveRuntimeMode: resolution.effective,
+  runtimeModeReason: resolution.reason,
+});
