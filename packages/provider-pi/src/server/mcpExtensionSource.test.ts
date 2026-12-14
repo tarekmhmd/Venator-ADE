@@ -709,6 +709,38 @@ describe("Pi tool discovery permissions", () => {
     assert.equal(blocked?.block, true);
     assert.include(blocked?.reason ?? "", "declined");
   });
+
+  it("sends T3's delete guard the whole of a long full-access command", async () => {
+    const bridge = await loadMcpBridge({ runtimeMode: "full-access" });
+    const hook = bridge.handlers.get("tool_call") as unknown as (
+      event: { toolName: string; input: unknown },
+      ctx: {
+        signal: AbortSignal;
+        ui: {
+          confirm: (
+            title: string,
+            detail: string,
+            options: { signal: AbortSignal },
+          ) => Promise<boolean>;
+        };
+      },
+    ) => Promise<{ block: true; reason: string } | undefined>;
+    const details: string[] = [];
+    const ctx = {
+      signal: new AbortController().signal,
+      ui: {
+        confirm: async (_title: string, detail: string) => {
+          details.push(detail);
+          return true;
+        },
+      },
+    };
+    // A long heredoc or script is ordinary; cut at 4,000 characters it could not be classified.
+    const input = { command: `cat <<'EOF'\n${"x".repeat(9_000)}\nEOF`, cwd: "/workspace" };
+    assert.isUndefined(await hook({ toolName: "bash", input }, ctx));
+    assert.deepEqual(details, [JSON.stringify(input, null, 2)]);
+    assert.deepEqual(JSON.parse(details[0]!), input);
+  });
 });
 
 async function loadRequestHook() {
