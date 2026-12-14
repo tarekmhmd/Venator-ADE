@@ -10,6 +10,7 @@ import {
   draftSupportedRuntimeModes,
   resolveCompatibleRuntimeMode,
   runtimeModeConfig,
+  runtimeModeReasonNote,
   resolveRuntimeModeOptions,
   runtimeModeDenial,
 } from "./runtimeModeConfig";
@@ -1204,15 +1205,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     gitCwd,
   );
   const runtimeModeLimits = useProviderRuntimeModeLimits(runtimeModeLimitsFor);
-  const { modes: compatibleRuntimeModes, mode: compatibleRuntimeMode } =
-    resolveCompatibleRuntimeMode(
-      runtimeMode,
-      draftSupportedRuntimeModes(
-        selectedProviderEntry?.snapshot.supportedRuntimeModes,
-        multipleModelSelections,
-        providerStatuses,
-      ),
-    );
+  const {
+    modes: compatibleRuntimeModes,
+    mode: compatibleRuntimeMode,
+    reason: compatibleRuntimeModeReason,
+  } = resolveCompatibleRuntimeMode(
+    runtimeMode,
+    draftSupportedRuntimeModes(
+      selectedProviderEntry?.snapshot.supportedRuntimeModes,
+      multipleModelSelections,
+      providerStatuses,
+    ),
+  );
+  // Why the chip shows a mode below the one the draft holds; the tooltip says it.
+  const runtimeModeNote = runtimeModeReasonNote(
+    {
+      requested: runtimeMode,
+      effective: compatibleRuntimeMode,
+      reason: compatibleRuntimeModeReason,
+    },
+    m,
+  );
   // Modes above an administrator's ceiling, or that the provider cannot run in this folder,
   // stay listed, disabled with the reason.
   const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
@@ -3137,6 +3150,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
+        runtimeModeNote={runtimeModeNote ?? runtimeModeCeilingDenial}
         defaultRuntimeMode={props.defaultRuntimeMode}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
