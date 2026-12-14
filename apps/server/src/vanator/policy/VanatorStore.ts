@@ -584,11 +584,23 @@ export const make = Effect.gen(function* () {
   });
 });
 
+// Keep the migrated VENATOR connection separate from the orchestration SqlClient.
+export class VanatorDatabase extends Context.Service<VanatorDatabase, SqlClient.SqlClient>()(
+  "t3/vanator/policy/VanatorStore/VanatorDatabase",
+) {}
+
 const layerFromPath = Effect.fn("VanatorStore.layerFromPath")(function* (dbPath: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
-  return Layer.effect(VanatorStore, make).pipe(
+  return Layer.effectContext(
+    Effect.gen(function* () {
+      const store = yield* make;
+      return Context.make(VanatorStore, store).pipe(
+        Context.add(VanatorDatabase, yield* SqlClient.SqlClient),
+      );
+    }),
+  ).pipe(
     Layer.provide(
       NodeSqliteClient.layer({
         filename: dbPath,

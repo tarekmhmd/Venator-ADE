@@ -162,6 +162,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
+import * as BoardService from "./vanator/boards/BoardService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -2072,6 +2073,7 @@ export const layerWsRpc = (
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const boards = (yield* BoardService.BoardService).forSession(currentSession);
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -3203,6 +3205,37 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.boardsList]: (input) => boards.list(input),
+        [WS_METHODS.boardsGet]: (input) => boards.get(input),
+        [WS_METHODS.boardsCreate]: (input) => boards.create(input),
+        [WS_METHODS.boardsUpdate]: (input) => boards.update(input),
+        [WS_METHODS.boardsDuplicate]: (input) => boards.duplicate(input),
+        [WS_METHODS.boardsArchive]: (input) => boards.archive(input),
+        [WS_METHODS.boardsDelete]: (input) => boards.delete(input),
+        [WS_METHODS.boardsCreateColumn]: (input) => boards.createColumn(input),
+        [WS_METHODS.boardsUpdateColumn]: (input) => boards.updateColumn(input),
+        [WS_METHODS.boardsReorderColumn]: (input) => boards.reorderColumn(input),
+        [WS_METHODS.boardsDeleteColumn]: (input) => boards.deleteColumn(input),
+        [WS_METHODS.boardsCreateTask]: (input) => boards.createTask(input),
+        [WS_METHODS.boardsUpdateTask]: (input) => boards.updateTask(input),
+        [WS_METHODS.boardsMoveTask]: (input) => boards.moveTask(input),
+        [WS_METHODS.boardsDeleteTask]: (input) => boards.deleteTask(input),
+        [WS_METHODS.boardsBulkTasks]: (input) => boards.bulkTasks(input),
+        [WS_METHODS.boardsCopyTask]: (input) => boards.copyTask(input),
+        [WS_METHODS.boardsTransferTask]: (input) => boards.transferTask(input),
+        [WS_METHODS.boardsAddDependency]: (input) => boards.addDependency(input),
+        [WS_METHODS.boardsRemoveDependency]: (input) => boards.removeDependency(input),
+        [WS_METHODS.boardsReadiness]: (input) => boards.readiness(input),
+        [WS_METHODS.boardsSaveTemplate]: (input) => boards.saveTemplate(input),
+        [WS_METHODS.boardsDeleteTemplate]: (input) => boards.deleteTemplate(input),
+        [WS_METHODS.boardsSaveFilter]: (input) => boards.saveFilter(input),
+        [WS_METHODS.boardsDeleteFilter]: (input) => boards.deleteFilter(input),
+        [WS_METHODS.boardsSaveField]: (input) => boards.saveField(input),
+        [WS_METHODS.boardsDeleteField]: (input) => boards.deleteField(input),
+        [WS_METHODS.boardsActivity]: (input) => boards.activity(input),
+        [WS_METHODS.boardsComment]: (input) => boards.comment(input),
+        [WS_METHODS.boardsUndo]: (input) => boards.undo(input),
+        [WS_METHODS.boardsSubscribe]: () => boards.subscribe(),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

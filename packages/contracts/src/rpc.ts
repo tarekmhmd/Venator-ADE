@@ -5,6 +5,7 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import { BoardFailure, BoardInputs, BoardResults } from "./boards.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -720,6 +721,37 @@ export const WS_METHODS = {
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
+  boardsList: "boards.list",
+  boardsGet: "boards.get",
+  boardsCreate: "boards.create",
+  boardsUpdate: "boards.update",
+  boardsDuplicate: "boards.duplicate",
+  boardsArchive: "boards.archive",
+  boardsDelete: "boards.delete",
+  boardsCreateColumn: "boards.createColumn",
+  boardsUpdateColumn: "boards.updateColumn",
+  boardsReorderColumn: "boards.reorderColumn",
+  boardsDeleteColumn: "boards.deleteColumn",
+  boardsCreateTask: "boards.createTask",
+  boardsUpdateTask: "boards.updateTask",
+  boardsMoveTask: "boards.moveTask",
+  boardsDeleteTask: "boards.deleteTask",
+  boardsBulkTasks: "boards.bulkTasks",
+  boardsCopyTask: "boards.copyTask",
+  boardsTransferTask: "boards.transferTask",
+  boardsAddDependency: "boards.addDependency",
+  boardsRemoveDependency: "boards.removeDependency",
+  boardsReadiness: "boards.readiness",
+  boardsSaveTemplate: "boards.saveTemplate",
+  boardsDeleteTemplate: "boards.deleteTemplate",
+  boardsSaveFilter: "boards.saveFilter",
+  boardsDeleteFilter: "boards.deleteFilter",
+  boardsSaveField: "boards.saveField",
+  boardsDeleteField: "boards.deleteField",
+  boardsActivity: "boards.activity",
+  boardsComment: "boards.comment",
+  boardsUndo: "boards.undo",
+  boardsSubscribe: "boards.subscribe",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2659,6 +2691,166 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const boardRpcError = Schema.Union([BoardFailure, EnvironmentAuthorizationError]);
+const boardRpcs = [
+  Rpc.make(WS_METHODS.boardsList, {
+    payload: BoardInputs.list,
+    success: BoardResults.list,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGet, {
+    payload: BoardInputs.get,
+    success: BoardResults.get,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsCreate, {
+    payload: BoardInputs.create,
+    success: BoardResults.create,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsUpdate, {
+    payload: BoardInputs.update,
+    success: BoardResults.update,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDuplicate, {
+    payload: BoardInputs.duplicate,
+    success: BoardResults.duplicate,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsArchive, {
+    payload: BoardInputs.archive,
+    success: BoardResults.archive,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDelete, {
+    payload: BoardInputs.delete,
+    success: BoardResults.delete,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsCreateColumn, {
+    payload: BoardInputs.createColumn,
+    success: BoardResults.createColumn,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsUpdateColumn, {
+    payload: BoardInputs.updateColumn,
+    success: BoardResults.updateColumn,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsReorderColumn, {
+    payload: BoardInputs.reorderColumn,
+    success: BoardResults.reorderColumn,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDeleteColumn, {
+    payload: BoardInputs.deleteColumn,
+    success: BoardResults.deleteColumn,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsCreateTask, {
+    payload: BoardInputs.createTask,
+    success: BoardResults.createTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsUpdateTask, {
+    payload: BoardInputs.updateTask,
+    success: BoardResults.updateTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsMoveTask, {
+    payload: BoardInputs.moveTask,
+    success: BoardResults.moveTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDeleteTask, {
+    payload: BoardInputs.deleteTask,
+    success: BoardResults.deleteTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsBulkTasks, {
+    payload: BoardInputs.bulkTasks,
+    success: BoardResults.bulkTasks,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsCopyTask, {
+    payload: BoardInputs.copyTask,
+    success: BoardResults.copyTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsTransferTask, {
+    payload: BoardInputs.transferTask,
+    success: BoardResults.transferTask,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsAddDependency, {
+    payload: BoardInputs.addDependency,
+    success: BoardResults.addDependency,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsRemoveDependency, {
+    payload: BoardInputs.removeDependency,
+    success: BoardResults.removeDependency,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsReadiness, {
+    payload: BoardInputs.readiness,
+    success: BoardResults.readiness,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsSaveTemplate, {
+    payload: BoardInputs.saveTemplate,
+    success: BoardResults.saveTemplate,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDeleteTemplate, {
+    payload: BoardInputs.deleteTemplate,
+    success: BoardResults.deleteTemplate,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsSaveFilter, {
+    payload: BoardInputs.saveFilter,
+    success: BoardResults.saveFilter,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDeleteFilter, {
+    payload: BoardInputs.deleteFilter,
+    success: BoardResults.deleteFilter,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsSaveField, {
+    payload: BoardInputs.saveField,
+    success: BoardResults.saveField,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsDeleteField, {
+    payload: BoardInputs.deleteField,
+    success: BoardResults.deleteField,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsActivity, {
+    payload: BoardInputs.activity,
+    success: BoardResults.activity,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsComment, {
+    payload: BoardInputs.comment,
+    success: BoardResults.comment,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsUndo, {
+    payload: BoardInputs.undo,
+    success: BoardResults.undo,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsSubscribe, {
+    payload: BoardInputs.subscribe,
+    success: BoardResults.subscribe,
+    error: boardRpcError,
+    stream: true,
+  }),
+] as const;
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2901,6 +3093,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  ...boardRpcs,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
