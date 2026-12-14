@@ -375,10 +375,24 @@ const make = Effect.gen(function* () {
     const live = (id: ThreadId) =>
       threads.getThreadShell(id).pipe(
         Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),
+        // One retry for a transient read failure, so it does not deny a Full access chain.
+        Effect.retry({ times: 1 }),
+        Effect.tapError((cause) =>
+          Effect.logWarning("Could not read the thread that asked; project commands stay off.", {
+            threadId: id,
+            cause,
+          }),
+        ),
         Effect.orElseSucceed(() => null),
       );
-    const asker = yield* live(input.askedByAgent.threadId ?? threadId);
-    // A thread that cannot be read might be below Full access, the one that asked included.
+    const askedId = input.askedByAgent.threadId ?? threadId;
+    const asker = yield* live(askedId);
+    // Fail closed: this gate lets project code run, and a mode that cannot be read cannot be
+    // trusted. It never lowers a thread's mode; only this launch's project commands are denied.
+    if (asker === null)
+      yield* Effect.logWarning("Asker not found or deleted; treating it as approval-required.", {
+        threadId: askedId,
+      });
     return TaskFolders.projectCommandsForAgent(
       input.linkOrigin,
       asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
