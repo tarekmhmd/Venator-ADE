@@ -9,6 +9,7 @@ import {
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
+  type RuntimeModeCap,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -115,6 +116,8 @@ const interactionModeRank: Record<ProviderInteractionMode, number> = { plan: 0, 
  * lowest runtime mode rather than to nothing.
  */
 export const clientModeCeiling = (client: McpClientCaller | undefined): ClientModes => {
+  // A client with no stored ceiling and a read-only one are held to approval-required on
+  // purpose: least privilege. `clientRuntimeModeCap` reports it, so the result says why.
   const approved: ClientModes = {
     runtimeMode:
       client === undefined || client.access === "read-only" ? "approval-required" : client.access,
@@ -133,6 +136,12 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
         : approved.interactionMode,
   };
 };
+
+/** `clientModeCeiling`'s runtime mode as a cap, so a mode it lowers is reported with its cause. */
+export const clientRuntimeModeCap = (client: McpClientCaller | undefined): RuntimeModeCap => ({
+  mode: clientModeCeiling(client).runtimeMode,
+  reason: "client-access-ceiling",
+});
 
 /**
  * A client approved above an administrator's runtime-mode ceiling acts as if it had narrowed
