@@ -1875,6 +1875,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+
+  it.effect.each([
+    { stored: "full-access", expected: "full-access" },
+    { stored: "auto", expected: "auto" },
+    { stored: "not-a-mode", expected: "approval-required" },
+  ])(
+    "reads a $stored default runtime mode from a settings file that fails to decode",
+    ({ stored, expected }) =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        yield* fileSystem.writeFileString(
+          serverConfig.settingsPath,
+          JSON.stringify({ defaultRuntimeMode: stored, usageHistoryRetentionDays: 0 }),
+        );
+
+        const settings = yield* serverSettings.getSettings;
+        assert.equal(settings.defaultRuntimeMode, expected);
+        // Only the runtime mode survives; the other opt-in choices still fall back.
+        assert.equal(settings.usageHistoryRetentionDays, "unlimited");
+        assert.isTrue(settings.requireConnectDeviceApproval);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
