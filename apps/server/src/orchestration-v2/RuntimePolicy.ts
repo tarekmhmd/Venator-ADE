@@ -5,7 +5,9 @@ import {
   OrchestrationV2AppThread,
   ProjectId,
   ProviderInstanceId,
+  resolveEffectiveRuntimeMode,
   RuntimeMode,
+  type RuntimeModeResolution,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -79,16 +81,23 @@ export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePol
   "t3/orchestration-v2/RuntimePolicy/RuntimePolicyV2",
 ) {}
 
-export function providerRuntimeMode(
+/** The mode a provider runs `runtimeMode` in, and why it differs from it. */
+export function providerRuntimeModeResolution(
   runtimeMode: RuntimeMode,
   supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined,
-): RuntimeMode {
-  return supportedRuntimeModes === undefined ||
-    supportedRuntimeModes.length === 0 ||
-    supportedRuntimeModes.includes(runtimeMode)
-    ? runtimeMode
-    : "approval-required";
+): RuntimeModeResolution {
+  // A running thread keeps the safest fallback it always had: a broader one would widen it.
+  return resolveEffectiveRuntimeMode({
+    requested: runtimeMode,
+    supported: supportedRuntimeModes,
+    stepDown: "safest",
+  });
 }
+
+export const providerRuntimeMode = (
+  runtimeMode: RuntimeMode,
+  supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined,
+): RuntimeMode => providerRuntimeModeResolution(runtimeMode, supportedRuntimeModes).effective;
 
 const refuseAboveCeiling = (
   managedPolicy: ServerSettings.ServerSettingsService["Service"]["managedPolicy"],
@@ -190,8 +199,18 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const resolution = providerRuntimeModeResolution(
+          input.thread.runtimeMode,
+          supportedRuntimeModes,
+        );
+        if (resolution.effective !== resolution.requested)
+          yield* Effect.logWarning("The provider runs this thread in a lower runtime mode.", {
+            threadId: input.thread.id,
+            providerInstanceId: input.modelSelection.instanceId,
+            ...resolution,
+          });
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode: resolution.effective,
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
