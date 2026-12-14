@@ -22,6 +22,8 @@ export type RuntimeModeOption = ReturnType<typeof resolveRuntimeModeOption>;
 export const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
+  /** Why the mode shown is below the one asked for. */
+  runtimeModeNote?: string | undefined;
   size?: "sm" | "xs";
   hidden?: boolean;
   /** How the permissions chip shows: hidden while the thread matches the user's default. */
@@ -42,7 +44,11 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
     resolveRuntimeModeOption("approval-required", messages);
   const RuntimeModeIcon = runtimeModeOption.icon;
   // The chip opens the same Permissions toggle used in the model picker and the overflow menu.
-  const permissionsTooltip = gt`Permissions: ${{ mode: runtimeModeOption.label }}. ${{ description: runtimeModeOption.description }}`;
+  const permissionsSummary = gt`Permissions: ${{ mode: runtimeModeOption.label }}. ${{ description: runtimeModeOption.description }}`;
+  const permissionsTooltip =
+    props.runtimeModeNote === undefined
+      ? permissionsSummary
+      : `${permissionsSummary} ${props.runtimeModeNote}`;
   const permissionsChip = (
     <Menu
       open={open}
