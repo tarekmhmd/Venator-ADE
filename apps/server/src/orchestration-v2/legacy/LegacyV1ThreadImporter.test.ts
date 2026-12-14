@@ -169,6 +169,21 @@ it.effect("imports legacy rows with malformed timestamps and keeps the archive m
   }).pipe(Effect.provide(layerTest)),
 );
 
+it("imports a runtime mode it does not recognise as approval-required, never full access", () => {
+  assert.deepStrictEqual(LegacyV1ThreadImporter.legacyRuntimeModeResolution("super-admin"), {
+    requested: "full-access",
+    effective: "approval-required",
+    reason: "unknown-mode-in-import",
+  });
+  for (const mode of ["approval-required", "auto-accept-edits", "auto", "full-access"] as const) {
+    assert.deepStrictEqual(LegacyV1ThreadImporter.legacyRuntimeModeResolution(mode), {
+      requested: mode,
+      effective: mode,
+      reason: "none",
+    });
+  }
+});
+
 it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
   it.effect("imports lightweight shells, hydrates transcripts, and remains idempotent", () =>
     Effect.gen(function* () {
