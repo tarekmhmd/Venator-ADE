@@ -6,6 +6,7 @@ import {
   ChatAttachment,
   OrchestrationMessageContext,
   DEFAULT_MODEL,
+  DEFAULT_RUNTIME_MODE,
   EventId,
   MessageId,
   ModelSelection,
@@ -16,6 +17,7 @@ import {
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
+  type RuntimeModeResolution,
   ThreadId,
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
@@ -169,13 +171,22 @@ function branchPullRequestFor(row: LegacyThreadRow) {
   return Option.getOrNull(decodeLinkedPullRequest(parseJson(row.branch_pull_request_json)));
 }
 
-function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] {
+/** A stored mode we do not recognise imports as the safest one, never as full access. */
+export function legacyRuntimeModeResolution(value: string): RuntimeModeResolution {
   return value === "approval-required" ||
     value === "auto-accept-edits" ||
     value === "auto" ||
     value === "full-access"
-    ? value
-    : "full-access";
+    ? { requested: value, effective: value, reason: "none" }
+    : {
+        requested: DEFAULT_RUNTIME_MODE,
+        effective: "approval-required",
+        reason: "unknown-mode-in-import",
+      };
+}
+
+function runtimeModeFor(value: string): OrchestrationV2AppThread["runtimeMode"] {
+  return legacyRuntimeModeResolution(value).effective;
 }
 
 function interactionModeFor(value: string): OrchestrationV2AppThread["interactionMode"] {
@@ -586,6 +597,17 @@ const make = Effect.gen(function* () {
     let importedMessageCount = 0;
     for (const row of rows) {
       const thread = importedThread(row, now);
+      const modeResolution = legacyRuntimeModeResolution(row.runtime_mode);
+      if (modeResolution.reason !== "none")
+        yield* Effect.logWarning(
+          "Legacy v1 thread has an unknown runtime mode; imported restricted",
+          {
+            threadId: thread.id,
+            storedRuntimeMode: row.runtime_mode,
+            effective: modeResolution.effective,
+            reason: modeResolution.reason,
+          },
+        );
       const previews = yield* listShellMessages(thread.id);
       const events: Array<OrchestrationV2DomainEvent> = [
         {
