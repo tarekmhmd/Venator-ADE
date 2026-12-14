@@ -40,6 +40,20 @@ describe("resolveEffectiveRuntimeMode", () => {
     });
   });
 
+  it("falls back to approval-required when asked for the safest step-down", () => {
+    expect(
+      resolveEffectiveRuntimeMode({
+        requested: "full-access",
+        supported: ["approval-required", "auto"],
+        stepDown: "safest",
+      }),
+    ).toEqual({
+      requested: "full-access",
+      effective: "approval-required",
+      reason: "provider-does-not-offer-full-access",
+    });
+  });
+
   it("never steps up past the requested mode", () => {
     // Only broader modes are offered: nothing fits, so the safest applies.
     expect(
