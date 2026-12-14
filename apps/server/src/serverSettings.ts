@@ -1,5 +1,8 @@
 import {
+  DEFAULT_RUNTIME_MODE,
   DEFAULT_SERVER_SETTINGS,
+  RuntimeMode,
+  type RuntimeModeResolution,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -644,6 +647,8 @@ function decodeSettingsFile(
     : Exit.isFailure(legacy)
       ? legacy.cause
       : undefined;
+  // The user's own mode survives when it is itself valid; only an unreadable one is restricted.
+  const keptRuntimeMode = Exit.isSuccess(parsed) ? readDefaultRuntimeMode(parsed.value) : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
       ? decoded.value
@@ -655,12 +660,36 @@ function decodeSettingsFile(
           requireConnectDeviceApproval: true,
           enablePreviewTunnel: false,
           enableAgentBrowserAccess: false,
-          defaultRuntimeMode: "approval-required",
+          defaultRuntimeMode: keptRuntimeMode ?? "approval-required",
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
           promptSuggestionsEnabled: false,
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  const runtimeModeResolution: RuntimeModeResolution | undefined =
+    failure === undefined
+      ? undefined
+      : keptRuntimeMode === undefined
+        ? {
+            requested: DEFAULT_RUNTIME_MODE,
+            effective: "approval-required",
+            reason: "settings-decode-failed",
+          }
+        : { requested: keptRuntimeMode, effective: keptRuntimeMode, reason: "none" };
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    failure,
+    runtimeModeResolution,
+  };
+}
+
+const isRuntimeMode = Schema.is(RuntimeMode);
+
+/** The file's `defaultRuntimeMode` if it is a mode we know, even when the rest cannot be read. */
+export function readDefaultRuntimeMode(file: unknown): RuntimeMode | undefined {
+  return Predicate.isObject(file) && isRuntimeMode(file.defaultRuntimeMode)
+    ? file.defaultRuntimeMode
+    : undefined;
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -1094,6 +1123,8 @@ const make = Effect.gen(function* () {
           path: settingsPath,
           issues: Cause.pretty(file.failure),
           cause: file.failure,
+          defaultRuntimeMode: file.settings.defaultRuntimeMode,
+          runtimeModeReason: file.runtimeModeResolution?.reason ?? "none",
         });
       }
     }
