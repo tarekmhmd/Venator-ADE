@@ -7,6 +7,9 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
+  resolveEffectiveRuntimeMode,
+  runtimeModeResolutionResult,
+  type RuntimeModeResolution,
   type TaskFolderError,
   type Project as ProjectRecord,
   type ServerProvider,
@@ -46,6 +49,7 @@ import {
   providerOptionDescriptors,
   refuseAgentModePick,
   resolveRuntimeMode,
+  resolveRuntimeModeWithReason,
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -479,21 +483,37 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
-      let startedRuntimeMode =
-        projectDefaults !== undefined && input.runtimeMode === undefined
-          ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
-              Effect.orElseSucceed(() => runtimeMode),
-            )
-          : runtimeMode;
+      let modeResolution: RuntimeModeResolution = {
+        requested: runtimeMode,
+        effective: runtimeMode,
+        reason: "none",
+      };
       if (!replaying) {
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-        startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
-          modelSelection,
-          supportedRuntimeModes: providers.find(
-            (provider) => provider.instanceId === modelSelection.instanceId,
-          )?.supportedRuntimeModes,
-        });
+        const supportedRuntimeModes = providers.find(
+          (provider) => provider.instanceId === modelSelection.instanceId,
+        )?.supportedRuntimeModes;
+        modeResolution =
+          input.runtimeMode === undefined
+            ? // The project's default, capped at the caller's own mode, steps down if the provider lacks it.
+              resolveEffectiveRuntimeMode({
+                requested: projectDefaults?.defaultRuntimeMode ?? runtimeMode,
+                caps: [
+                  {
+                    mode: context.limits.runtimeMode,
+                    reason:
+                      caller === undefined ? "client-access-ceiling" : "inherited-from-parent",
+                  },
+                ],
+                supported: supportedRuntimeModes,
+                inheritedFromParent: caller !== undefined,
+              })
+            : yield* resolveRuntimeModeWithReason(runtimeMode, input.runtimeMode, {
+                modelSelection,
+                supportedRuntimeModes,
+              });
       }
+      const startedRuntimeMode = modeResolution.effective;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -567,6 +587,16 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection: thread.modelSelection,
         runId: run?.id ?? null,
         status: run?.status ?? null,
+        // A replay or a change since reports the mode the thread holds now.
+        ...runtimeModeResolutionResult(
+          thread.runtimeMode === modeResolution.effective
+            ? modeResolution
+            : {
+                ...modeResolution,
+                effective: thread.runtimeMode,
+                reason: "changed-after-creation",
+              },
+        ),
       };
     }),
   // The launched thread carries the caller's link, if it has one.
