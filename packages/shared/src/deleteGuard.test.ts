@@ -61,6 +61,7 @@ describe("deleteGuard.classifyDeleteCommand", () => {
       // A variable property read inside an interpolated string is an expression, not a command
       ['Write-Output "line $($m.LineNumber): $pattern"', WIN32_CTX],
       ["Get-Content C:\\work\\repo\\a.txt | ForEach-Object { $_ }", WIN32_CTX],
+      ["$lines[$start..$end] | ForEach-Object { $_ }", WIN32_CTX],
     ] as const)("%s -> none", (command, ctx) => {
       expect(classifyDeleteCommand({ ...ctx, command })).toEqual({ kind: "none" });
     });
@@ -248,6 +249,7 @@ describe("deleteGuard.classifyDeleteCommand", () => {
       // A variable carrying a method call, or taking arguments, can still hide a delete
       ["$fso.DeleteFile('C:\\x')", WIN32_CTX],
       ["$cmd C:\\x", WIN32_CTX],
+      ["$items[$(Remove-Item C:\\x)]", WIN32_CTX],
       [
         "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('C:\\x','DeleteAllContents')",
         WIN32_CTX,
