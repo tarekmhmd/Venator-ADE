@@ -120,10 +120,12 @@ import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpChangedPathsOfToolCall,
-  acpCommandIsGuardedDelete,
+  acpCommandDeleteGuardReason,
   acpPermissionDisposition,
-  acpRequestIsGuardedDelete,
+  acpPermissionRequestCommand,
+  acpRequestDeleteGuardReason,
   acpTerminalCommand,
+  acpTerminalCommandCandidates,
   mergeAcpChangedPaths,
   type AcpPermissionDisposition,
   makeAcpClientPolicyGrants,
@@ -186,6 +188,12 @@ const ACP_UNREQUESTED_CANCEL_EXIT_GRACE: Duration.Input = "3 seconds";
 const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
 // Agents such as omp advertise a loaded session's commands shortly after answering session/load.
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
+/**
+ * How long a request the runtime policy answers by itself waits for the continuation run its
+ * reply belongs to. Past this, policy answers it without a run, so a lost or refused wake can
+ * never leave an allowed operation waiting.
+ */
+const ACP_POLICY_ANSWER_TURN_WAIT: Duration.Input = "30 seconds";
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 const ACP_HOST_SLEEP_TOLERANCE_MILLIS = 10_000;
 
@@ -1921,8 +1929,10 @@ function selectPermissionOptionId(
   request: EffectAcpSchema.RequestPermissionRequest,
   decision: Exclude<ProviderApprovalDecision, "cancel">,
 ): string | undefined {
+  // A blank id names no choice the agent can match; a later option of the kind may still.
   const optionIdOfKind = (kind: EffectAcpSchema.PermissionOption["kind"]) =>
-    request.options.find((option) => option.kind === kind)?.optionId;
+    request.options.find((option) => option.kind === kind && option.optionId.trim().length > 0)
+      ?.optionId;
   if (decision === "acceptForSession") {
     // Agents may offer only allow_once, and answering "cancelled" would stop the turn the user approved.
     return optionIdOfKind("allow_always") ?? optionIdOfKind("allow_once");
@@ -9145,17 +9155,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnKey: context === null ? null : String(context.providerTurnId),
         }));
 
-        const denyClientRequest = (operation: string, disposition: "ask" | "deny") =>
+        const denyClientRequest = (
+          operation: string,
+          disposition: "ask" | "deny",
+          reason: "policy_ask" | "policy_deny" | "delete_guard",
+        ) =>
           Effect.logWarning("ACP client policy denied a client-mediated operation", {
+            driver,
             operation,
             disposition,
+            reason,
+            runtimeMode: latestRuntimePolicy.runtimeMode,
           }).pipe(
             Effect.andThen(
               Effect.fail(
                 EffectAcpErrors.AcpRequestError.internalError(
-                  disposition === "ask"
-                    ? `The active T3 runtime policy requires approval for ${operation}. Request permission with session/request_permission before retrying.`
-                    : `The active T3 runtime policy does not allow ${operation}.`,
+                  reason === "delete_guard"
+                    ? `T3's delete guard holds this command for the user: it may delete outside the thread's folders. Request permission for exactly this command with session/request_permission; once the user approves it, ${operation} runs it once.`
+                    : disposition === "ask"
+                      ? `The active T3 runtime policy requires approval for ${operation}. Request permission with session/request_permission before retrying.`
+                      : `The active T3 runtime policy does not allow ${operation}.`,
                 ),
               ),
             ),
@@ -9166,28 +9185,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             Effect.flatMap(({ policy, turnKey }) => {
               const policyDisposition = acpClientExecuteDisposition(policy);
               // A delete outside the thread's folders is never run unasked, not even under an
-              // execute grant the user gave earlier in the turn or session.
-              const guardedDelete =
-                policyDisposition !== "deny" &&
-                acpCommandIsGuardedDelete(
-                  policy,
-                  {
-                    command: acpTerminalCommand(request),
-                    cwd: request.cwd,
-                    scriptRoots: flavor.agentScratchRoots?.(),
-                  },
-                  hostPlatform,
-                );
-              const disposition = guardedDelete ? "ask" : policyDisposition;
+              // execute grant the user gave earlier in the turn or session; only the user's
+              // approval of exactly this command in this turn runs it, once.
+              const guardReason =
+                policyDisposition === "deny"
+                  ? undefined
+                  : acpCommandDeleteGuardReason(
+                      policy,
+                      {
+                        command: acpTerminalCommand(request),
+                        cwd: request.cwd,
+                        scriptRoots: flavor.agentScratchRoots?.(),
+                      },
+                      hostPlatform,
+                    );
+              if (guardReason !== undefined) {
+                return clientPolicyGrants.consumeGuardedCommand(
+                  turnKey,
+                  acpTerminalCommandCandidates(request),
+                )
+                  ? Effect.logInfo("ACP client terminal ran a guarded command the user approved", {
+                      driver,
+                      operation: "terminal/create",
+                    })
+                  : denyClientRequest("terminal/create", "ask", "delete_guard");
+              }
               if (
-                disposition === "allow" ||
-                (disposition === "ask" &&
-                  !guardedDelete &&
-                  clientPolicyGrants.allowsExecute(turnKey))
+                policyDisposition === "allow" ||
+                (policyDisposition === "ask" && clientPolicyGrants.allowsExecute(turnKey))
               ) {
                 return Effect.void;
               }
-              return denyClientRequest("terminal/create", disposition);
+              return denyClientRequest(
+                "terminal/create",
+                policyDisposition,
+                policyDisposition === "ask" ? "policy_ask" : "policy_deny",
+              );
             }),
           );
 
@@ -9346,12 +9379,135 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           yield* targetRuntime.handleRequestPermission((nativeParams, requestContext) =>
             Effect.gen(function* () {
+              type PermissionDecisionReason =
+                | "policy_allow"
+                | "policy_deny"
+                | "policy_ask"
+                | "delete_guard";
+              // The disposition policy gives this request, and why. Only the delete guard turns
+              // an allow into a question for the user.
+              const policyDecision = (
+                policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+                request: EffectAcpSchema.RequestPermissionRequest,
+              ): {
+                readonly disposition: AcpPermissionDisposition;
+                readonly reason: PermissionDecisionReason;
+                readonly guardReason?: string;
+              } => {
+                const disposition = (flavor.permissionDisposition ?? acpPermissionDisposition)(
+                  policy,
+                  request,
+                );
+                if (disposition !== "allow") {
+                  return {
+                    disposition,
+                    reason: disposition === "ask" ? "policy_ask" : "policy_deny",
+                  };
+                }
+                // Deletes outside the thread's folders reach the user, like Claude's delete guard.
+                const guardReason = acpRequestDeleteGuardReason(
+                  policy,
+                  request,
+                  hostPlatform,
+                  flavor.agentScratchRoots?.(),
+                );
+                return guardReason === undefined
+                  ? { disposition: "allow", reason: "policy_allow" }
+                  : { disposition: "ask", reason: "delete_guard", guardReason };
+              };
+              // What T3 did with a request and why, without the command or its arguments.
+              const logPermissionDecision = (fields: {
+                readonly request: EffectAcpSchema.RequestPermissionRequest;
+                readonly policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+                readonly outcome: "allowed" | "denied" | "held" | "cancelled";
+                readonly reason: string;
+                readonly guardReason?: string | undefined;
+                readonly detached?: boolean;
+              }) =>
+                (fields.outcome === "cancelled" ||
+                  (fields.outcome === "held" && fields.policy.runtimeMode === "full-access")
+                  ? Effect.logWarning
+                  : Effect.logInfo)("orchestration-v2.acp-permission-decision", {
+                  driver,
+                  providerSessionId: input.providerSessionId,
+                  nativeSessionId: fields.request.sessionId,
+                  toolCallId: fields.request.toolCall.toolCallId,
+                  toolKind: fields.request.toolCall.kind ?? "unknown",
+                  runtimeMode: fields.policy.runtimeMode,
+                  outcome: fields.outcome,
+                  reason: fields.reason,
+                  ...(fields.guardReason === undefined ? {} : { guardReason: fields.guardReason }),
+                  ...(fields.detached === true ? { detached: true } : {}),
+                });
+              // The answer to a request policy allows or denies by itself.
+              const policyResponse = Effect.fnUntraced(function* (
+                request: EffectAcpSchema.RequestPermissionRequest,
+                policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+                decision: ReturnType<typeof policyDecision> & {
+                  readonly disposition: "allow" | "deny";
+                },
+                detached: boolean,
+              ) {
+                const optionId =
+                  decision.disposition === "allow"
+                    ? selectAutoApprovedPermissionOption(request)
+                    : selectPermissionOptionId(request, "decline");
+                yield* logPermissionDecision({
+                  request,
+                  policy,
+                  outcome:
+                    optionId === undefined
+                      ? "cancelled"
+                      : decision.disposition === "allow"
+                        ? "allowed"
+                        : "denied",
+                  reason:
+                    optionId === undefined
+                      ? decision.disposition === "allow"
+                        ? "no_allow_option"
+                        : "no_reject_option"
+                      : decision.reason,
+                  detached,
+                });
+                return optionId === undefined
+                  ? ({ outcome: { outcome: "cancelled" } } as const)
+                  : ({ outcome: { outcome: "selected", optionId } } as const);
+              });
+              const wakesForRequests =
+                postSettleContinuationEnabled && flavor.wakeOnDetachedRequest;
               if (
-                postSettleContinuationEnabled &&
-                flavor.wakeOnDetachedRequest &&
+                wakesForRequests &&
                 nativeParams.sessionId !== (yield* Ref.get(activeSessionId))
               ) {
-                return { outcome: { outcome: "cancelled" } } as const;
+                // Another session of this agent (a native subagent, or a session it left) has no
+                // turn here to show a card or question in. Its own process asks under this
+                // thread's policy, which still answers what it allows or denies.
+                const decision = policyDecision(latestRuntimePolicy, nativeParams);
+                if (
+                  flavor.extractPermissionQuestion?.(nativeParams) !== undefined ||
+                  decision.disposition === "ask"
+                ) {
+                  yield* logPermissionDecision({
+                    request: nativeParams,
+                    policy: latestRuntimePolicy,
+                    outcome: "cancelled",
+                    reason: "other_session_needs_user",
+                    guardReason: decision.guardReason,
+                    detached: true,
+                  });
+                  return { outcome: { outcome: "cancelled" } } as const;
+                }
+                return yield* policyResponse(
+                  flavor.answerablePermissionOptions === undefined
+                    ? nativeParams
+                    : {
+                        ...nativeParams,
+                        options: flavor.answerablePermissionOptions(nativeParams),
+                      },
+                  latestRuntimePolicy,
+                  { ...decision, disposition: decision.disposition },
+                  true,
+                );
               }
               const trackedTurn = yield* Ref.get(activeTurn);
               const params =
@@ -9389,25 +9545,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 flavor.answerablePermissionOptions === undefined
                   ? params
                   : { ...params, options: flavor.answerablePermissionOptions(params) };
-              const dispositionFor = (
-                policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-                request: EffectAcpSchema.RequestPermissionRequest,
-              ) => {
-                const disposition = (flavor.permissionDisposition ?? acpPermissionDisposition)(
-                  policy,
-                  request,
-                );
-                // Deletes outside the thread's folders reach the user, like Claude's delete guard.
-                return disposition === "allow" &&
-                  acpRequestIsGuardedDelete(
-                    policy,
-                    request,
-                    hostPlatform,
-                    flavor.agentScratchRoots?.(),
-                  )
-                  ? "ask"
-                  : disposition;
-              };
               // Kiro leaves the kind off the permission request for a `tool_call` it already
               // sent, so policy takes it and the call's changed paths from that tool. Tool ids
               // are only unique within a session and these are the root session's tools, so
@@ -9429,64 +9566,116 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 trackedTurn !== null && params.sessionId === (yield* Ref.get(activeSessionId))
                   ? trackedTurn.tools.get(params.toolCall.toolCallId)
                   : undefined;
-              if (
-                (followsAgentWorkState &&
-                  dispositionFor(latestRuntimePolicy, policyRequest(arrivalTool)) === "ask") ||
-                (postSettleContinuationEnabled && flavor.wakeOnDetachedRequest)
-              ) {
-                if (!(yield* awaitRequestTurn(handlerGeneration)))
-                  return { outcome: { outcome: "cancelled" } } as const;
-              }
-              const admitted = yield* runRuntimeCallbackAtGeneration(
-                handlerGeneration,
-                Effect.gen(function* () {
-                  const context = followsAgentWorkState
-                    ? yield* Ref.get(activeTurn)
-                    : yield* activeContext;
-                  const disposition = dispositionFor(
-                    context?.input.runtimePolicy ?? latestRuntimePolicy,
-                    policyRequest(
-                      params.sessionId === (yield* Ref.get(activeSessionId))
-                        ? context?.tools.get(params.toolCall.toolCallId)
-                        : undefined,
-                    ),
-                  );
-                  if (disposition === "allow") {
-                    const optionId = selectAutoApprovedPermissionOption(answerableParams);
-                    return {
-                      _tag: "Immediate" as const,
-                      response:
-                        optionId === undefined
-                          ? ({ outcome: { outcome: "cancelled" } } as const)
-                          : ({ outcome: { outcome: "selected", optionId } } as const),
-                    };
-                  }
-                  if (disposition === "deny") {
-                    const optionId = selectPermissionOptionId(answerableParams, "decline");
-                    return {
-                      _tag: "Immediate" as const,
-                      response:
-                        optionId === undefined
-                          ? ({ outcome: { outcome: "cancelled" } } as const)
-                          : ({ outcome: { outcome: "selected", optionId } } as const),
-                    };
-                  }
-                  const approvalContext = yield* activeContext;
-                  if (approvalContext !== null) {
-                    yield* applySteerBoundaryPermissionRequest(approvalContext, params);
-                  }
-                  return {
-                    _tag: "Pending" as const,
-                    pending: yield* beginApprovalRequest(
-                      approvalContext,
-                      params,
-                      handlerGeneration,
-                      transportRequestId,
-                    ),
-                  };
-                }),
+              const waitsForTurn = followsAgentWorkState || wakesForRequests;
+              const arrivalDecision = policyDecision(
+                latestRuntimePolicy,
+                policyRequest(arrivalTool),
               );
-              if (Option.isNone(admitted)) {
+              if (waitsForTurn && arrivalDecision.disposition === "ask") {
+                // A card needs a run to show in.
+                if (!(yield* awaitRequestTurn(handlerGeneration))) {
+                  yield* logPermissionDecision({
+                    request: params,
+                    policy: latestRuntimePolicy,
+                    outcome: "cancelled",
+                    reason: "run_stopped",
+                    detached: true,
+                  });
+                  return { outcome: { outcome: "cancelled" } } as const;
+                }
+              } else if (wakesForRequests && trackedTurn === null) {
+                // Policy answers this one by itself. The reply after it belongs in a
+                // continuation run, so give that run a moment to start, but never hold an
+                // operation policy allows on a wake that is lost or refused.
+                const attached = yield* awaitRequestTurn(handlerGeneration).pipe(
+                  Effect.timeoutOption(ACP_POLICY_ANSWER_TURN_WAIT),
+                );
+                if (Option.isSome(attached) && !attached.value) {
+                  yield* logPermissionDecision({
+                    request: params,
+                    policy: latestRuntimePolicy,
+                    outcome: "cancelled",
+                    reason: "run_stopped",
+                    detached: true,
+                  });
+                  return { outcome: { outcome: "cancelled" } } as const;
+                }
+              }
+              let admitted: Option.Option<
+                | {
+                    readonly _tag: "Immediate";
+                    readonly response: EffectAcpSchema.RequestPermissionResponse;
+                  }
+                | { readonly _tag: "AwaitTurn" }
+                | {
+                    readonly _tag: "Pending";
+                    readonly pending: Effect.Success<ReturnType<typeof beginApprovalRequest>>;
+                  }
+              >;
+              while (true) {
+                admitted = yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    const policy = context?.input.runtimePolicy ?? latestRuntimePolicy;
+                    const decision = policyDecision(
+                      policy,
+                      policyRequest(
+                        params.sessionId === (yield* Ref.get(activeSessionId))
+                          ? context?.tools.get(params.toolCall.toolCallId)
+                          : undefined,
+                      ),
+                    );
+                    if (decision.disposition !== "ask") {
+                      // Policy's answer needs no run: a late request is answered from the
+                      // latest turn's policy rather than failed for want of one.
+                      return {
+                        _tag: "Immediate" as const,
+                        response: yield* policyResponse(
+                          answerableParams,
+                          policy,
+                          { ...decision, disposition: decision.disposition },
+                          context === null,
+                        ),
+                      };
+                    }
+                    if (context === null && waitsForTurn) {
+                      return { _tag: "AwaitTurn" as const };
+                    }
+                    const approvalContext = yield* activeContext;
+                    yield* logPermissionDecision({
+                      request: params,
+                      policy,
+                      outcome: "held",
+                      reason: decision.reason,
+                      guardReason: decision.guardReason,
+                    });
+                    yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                    return {
+                      _tag: "Pending" as const,
+                      pending: yield* beginApprovalRequest(
+                        approvalContext,
+                        params,
+                        handlerGeneration,
+                        transportRequestId,
+                      ),
+                    };
+                  }),
+                );
+                if (Option.isNone(admitted) || admitted.value._tag !== "AwaitTurn") break;
+                // The run this request arrived in ended before it was admitted.
+                if (!(yield* awaitRequestTurn(handlerGeneration))) {
+                  yield* logPermissionDecision({
+                    request: params,
+                    policy: latestRuntimePolicy,
+                    outcome: "cancelled",
+                    reason: "run_stopped",
+                    detached: true,
+                  });
+                  return { outcome: { outcome: "cancelled" } } as const;
+                }
+              }
+              if (Option.isNone(admitted) || admitted.value._tag === "AwaitTurn") {
                 return yield* Effect.never;
               }
               if (admitted.value._tag === "Immediate") {
@@ -9542,6 +9731,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   toolKind: parsedPermission.kind,
                   scope: decision === "acceptForSession" ? "session" : "turn",
                   turnKey: String(context.providerTurnId),
+                  command: acpPermissionRequestCommand(params.toolCall)?.command,
                 });
               }
               const response = (() => {
@@ -9582,12 +9772,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 const mcpApprovalDisposition = yield* runRuntimeCallbackAtGeneration(
                   handlerGeneration,
                   Effect.gen(function* () {
-                    const context = yield* activeContext;
+                    // A late approval is answered from the latest turn's policy; only a
+                    // question for the user needs a run, which the form path below waits for.
+                    const context = yield* Ref.get(activeTurn);
+                    const policy = context?.input.runtimePolicy ?? latestRuntimePolicy;
                     const disposition = acpMcpToolApprovalElicitationDisposition(
-                      context.input.runtimePolicy,
+                      policy,
                       params,
                       transportRequestId,
                     );
+                    yield* Effect.logInfo("orchestration-v2.acp-mcp-approval-decision", {
+                      driver,
+                      providerSessionId: input.providerSessionId,
+                      runtimeMode: policy.runtimeMode,
+                      outcome: disposition === "allow" ? "allowed" : "held",
+                      reason: disposition === "allow" ? "policy_allow" : "policy_ask",
+                      ...(context === null ? { detached: true } : {}),
+                    });
                     if (disposition === undefined || disposition === "ask") {
                       return disposition;
                     }
