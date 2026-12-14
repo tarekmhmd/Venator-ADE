@@ -115,20 +115,20 @@ export function kiroApprovalOptions(
 }
 
 /**
- * T3's answer to a Kiro permission request. A policy approval may only use
- * Kiro's `allow_once`: its `allow_always` saves a consent rule for the whole
- * workspace or wider, which would outlive the thread. When Kiro offers no
- * one-time choice, the request goes to the user instead of persisting a grant.
+ * Kiro's `allow_always` saves a workspace-wide rule, so policy picks it over a
+ * missing `allow_once` only under Full access; below that the user decides. With
+ * no affirmative option at all a card could only deny, so policy still answers.
  */
 export function kiroPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
   const disposition = acpPermissionDisposition(policy, request);
-  const offersOnce = request.options.some(
-    (option) => option.kind === "allow_once" && option.optionId.trim().length > 0,
-  );
-  return disposition === "allow" && !offersOnce ? "ask" : disposition;
+  if (disposition !== "allow") return disposition;
+  const offers = (kind: EffectAcpSchema.PermissionOption["kind"]) =>
+    request.options.some((option) => option.kind === kind && option.optionId.trim().length > 0);
+  if (offers("allow_once") || !offers("allow_always")) return "allow";
+  return policy.runtimeMode === "full-access" ? "allow" : "ask";
 }
 
 /**
