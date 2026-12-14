@@ -64,6 +64,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -456,6 +457,30 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       allowDangerouslySkipPermissions: true,
       installPermissionCallback: false,
     });
+  });
+
+  it("names why a full-access turn is not running with bypass permissions", () => {
+    const reason = ClaudeAdapterV2.claudeFullAccessDowngradeReason;
+    const bypass = {
+      policyMode: "bypassPermissions",
+      requestedMode: "bypassPermissions",
+      restoreFailed: false,
+    } as const;
+    assert.isNull(reason(bypass));
+    assert.include(
+      reason({
+        ...bypass,
+        policyMode: "auto",
+        availability: { bypassDisabled: true, bypassDisabledBy: "project-settings" },
+      }),
+      "this project's Claude settings set disableBypassPermissionsMode",
+    );
+    assert.include(
+      reason({ ...bypass, policyMode: "auto", settingsUnreadable: true }),
+      "could not be read",
+    );
+    assert.include(reason({ ...bypass, requestedMode: "default" }), "--permission-mode default");
+    assert.include(reason({ ...bypass, restoreFailed: true }), "after plan mode");
   });
 
   it("asks per tool when settings disable bypass or fail to resolve (fail closed)", () => {
@@ -4914,7 +4939,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* finish;
           assert.equal(harness.terminalEvents().at(-1)?.status, "completed");
         }
-        assert.equal(notices().length, 1);
+        assert.equal(notices().length, 2);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -4926,6 +4951,172 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     );
+
+    it.effect(
+      "holds a late sub-agent ask for the next turn and decides it like the parent's",
+      () => {
+        const decisions: Array<string> = [];
+        const capture = Logger.make((entry) => {
+          const [message, fields] = entry.message as ReadonlyArray<unknown>;
+          if (message !== "orchestration-v2.claude-tool-decision") return;
+          const { decision, reason, agentID } = fields as Record<string, string | undefined>;
+          decisions.push(`${decision}:${reason}:${agentID ?? "root"}`);
+        });
+        return Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          let ordinal = 0;
+          const start = Effect.gen(function* () {
+            ordinal += 1;
+            yield* harness.runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId: harness.threadId,
+                providerThread: harness.providerThread,
+                now: yield* DateTime.now,
+                attemptId: RunAttemptId.make(`attempt-late-ask-${ordinal}`),
+                providerTurnOrdinal: ordinal,
+                text: "Run it.",
+                attachments: [],
+              }),
+            );
+          });
+          const ask = (toolUseID: string, agentID?: string) =>
+            Effect.promise(() =>
+              harness.getOpenedOptions()!.canUseTool!(
+                "Bash",
+                { command: "git status" },
+                {
+                  signal: new AbortController().signal,
+                  toolUseID,
+                  requestId: `request-${toolUseID}`,
+                  ...(agentID === undefined ? {} : { agentID }),
+                },
+              ),
+            ).pipe(Effect.forkScoped);
+          const answer = Effect.fnUntraced(function* () {
+            const event = yield* Queue.take(harness.runtimeRequestReceipts);
+            assert.equal(event.runtimeRequest.kind, "command");
+            assert.equal(event.runtimeRequest.status, "pending");
+            yield* harness.runtime.respondToRuntimeRequest({
+              requestId: event.runtimeRequest.id,
+              decision: "accept",
+            });
+          });
+
+          yield* start;
+          yield* harness.offerAndWait(makeResultFrame({ uuid: "late-result-1", result: "Done." }));
+          yield* Queue.take(harness.terminalReceipts);
+
+          const late = yield* ask("late-ask", "agent-background");
+          for (let tick = 0; tick < 50; tick++) yield* Effect.yieldNow;
+          assert.equal(
+            harness.events.filter((e) => e.type === "runtime_request.updated").length,
+            0,
+          );
+
+          yield* start;
+          yield* answer();
+          assert.equal((yield* Fiber.join(late))?.behavior, "allow");
+          const parent = yield* ask("parent-ask");
+          yield* answer();
+          assert.equal((yield* Fiber.join(parent))?.behavior, "allow");
+          assert.deepEqual(decisions, [
+            "held:waiting_for_next_turn:agent-background",
+            "held:provider_check:agent-background",
+            "held:provider_check:root",
+          ]);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Logger.layer([capture]),
+            ),
+          ),
+        );
+      },
+    );
+
+    it.effect("retries a failed switch back from plan mode until bypass is restored", () => {
+      let failures = 2;
+      return Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          setPermissionMode: (mode) =>
+            mode === "bypassPermissions" && failures-- > 0
+              ? Effect.fail(
+                  new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                    method: "setPermissionMode",
+                    cause: new Error("control request timed out"),
+                  }),
+                )
+              : Effect.void,
+        });
+        let ordinal = 0;
+        const start = Effect.gen(function* () {
+          ordinal += 1;
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`attempt-restore-${ordinal}`),
+              providerTurnOrdinal: ordinal,
+              text: "Continue.",
+              attachments: [],
+            }),
+          );
+        });
+        const finish = Effect.gen(function* () {
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: `restore-result-${ordinal}`, result: "Done." }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        const notices = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+              ? [JSON.stringify(event.turnItem)]
+              : [],
+          );
+
+        yield* start;
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "status",
+            status: null,
+            permissionMode: "plan",
+            uuid: "restore-enter-plan",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* finish;
+        yield* start;
+        yield* finish;
+        assert.deepEqual(harness.permissionModeChanges, [
+          "bypassPermissions",
+          "bypassPermissions",
+          "default",
+        ]);
+        assert.equal(notices().length, 1);
+        assert.include(notices()[0], "could not switch back to bypass permissions");
+
+        yield* start;
+        yield* finish;
+        assert.deepEqual(harness.permissionModeChanges.slice(3), ["bypassPermissions"]);
+        assert.equal(notices().length, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+    });
 
     // regression: #21806 bypass policy reads the custom home and project, never ambient ~/.claude
     it.effect(
