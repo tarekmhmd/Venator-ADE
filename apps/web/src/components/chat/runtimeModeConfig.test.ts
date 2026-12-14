@@ -4,6 +4,7 @@ import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
   resolveCompatibleRuntimeMode,
+  runtimeModeReasonNote,
 } from "./runtimeModeConfig";
 
 describe("draftSupportedRuntimeModes", () => {
@@ -33,6 +34,45 @@ describe("draftSupportedRuntimeModes", () => {
   it("falls back only when no selected provider can run the mode", () => {
     const modes = draftSupportedRuntimeModes(undefined, [supervisedOnly, noAuto], providers);
     expect(resolveCompatibleRuntimeMode("auto", modes).mode).toBe("approval-required");
+  });
+});
+
+describe("resolveCompatibleRuntimeMode", () => {
+  it("falls back to the broadest supported mode within the one asked for, not the narrowest", () => {
+    expect(
+      resolveCompatibleRuntimeMode("full-access", ["approval-required", "auto-accept-edits"]),
+    ).toMatchObject({
+      mode: "auto-accept-edits",
+      reason: "provider-does-not-offer-full-access",
+    });
+  });
+
+  it("never widens past the mode asked for", () => {
+    expect(resolveCompatibleRuntimeMode("auto-accept-edits", ["full-access"]).mode).toBe(
+      "approval-required",
+    );
+  });
+
+  it("reports no reason when the provider offers the mode", () => {
+    expect(resolveCompatibleRuntimeMode("auto", undefined)).toMatchObject({
+      mode: "auto",
+      reason: "none",
+    });
+  });
+});
+
+describe("runtimeModeReasonNote", () => {
+  it("says why a provider that lacks a mode lowers it, and stays quiet otherwise", () => {
+    expect(
+      runtimeModeReasonNote({
+        requested: "full-access",
+        effective: "approval-required",
+        reason: "provider-does-not-offer-full-access",
+      }),
+    ).toContain("does not offer");
+    expect(
+      runtimeModeReasonNote({ requested: "auto", effective: "auto", reason: "none" }),
+    ).toBeUndefined();
   });
 });
 
