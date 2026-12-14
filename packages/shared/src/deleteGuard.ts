@@ -203,7 +203,8 @@ const SCRIPT_FILE_EXT_RE =
   /\.(?:ps1|psm1|sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl|php|vbs|bat|cmd)$/i;
 const CALL_CONCAT_RE = /['"]\+|\+['"]/;
 const CALL_OPAQUE_RE = /[$`%*?[]/;
-const POWERSHELL_PROPERTY_READ_RE = /^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const POWERSHELL_PROPERTY_READ_RE =
+  /^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[A-Za-z0-9_$.,+ -]*\])*$/;
 
 const TAR_VERBS = new Set(["tar", "gtar", "bsdtar"]);
 const SEVENZ_VERBS = new Set(["7z", "7za", "7zz", "7zr"]);
@@ -2153,9 +2154,9 @@ function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardRes
           unwrappedPreview[1]!.value === "=" &&
           /^\$[A-Za-z_][A-Za-z0-9_:]*$/.test(cmdTok.value)) ||
           /^\$[A-Za-z_][A-Za-z0-9_:]*=/.test(cmdTok.value));
-      // `$m.LineNumber` alone, as the body of `"... $($m.LineNumber) ..."`: PowerShell reads a
-      // variable and plain properties as an expression. It only runs a command through `&` or
-      // `.`, and a method call carries parentheses, so neither fits this shape.
+      // `$m.LineNumber` or `$lines[$a..$b]` alone, as in `"... $($m.LineNumber) ..."`: PowerShell
+      // reads a variable, plain properties and an index as an expression. It only runs a
+      // command through `&` or `.`, and a method call carries parentheses, so neither fits.
       const isPowerShellPropertyRead =
         powerShellSyntax &&
         unwrappedPreview.length === 1 &&
