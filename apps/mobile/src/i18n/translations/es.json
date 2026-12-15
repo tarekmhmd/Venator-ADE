@@ -7957,6 +7957,7 @@
   "736a9aee0e32e7cb": "There is nothing left to undo on this board.",
   "70ec0c7e416d58d8": "This board is read-only and cannot be edited.",
   "ea440c17059a3fe0": "A storage error occurred while saving the board.",
+  "b2b9e781563ec930": "Running agents on this board is not allowed.",
   "9fb3c665c3672764": "This board was updated elsewhere. Refresh to load the latest changes.",
   "76d81571acbc003c": "The board request failed.",
   "fd1f594696efe63c": "GitHub authentication is required. Sign in to GitHub in Source Control settings and try again.",
