@@ -1,5 +1,7 @@
 import {
   type AuthSessionId,
+  type GithubProjectsAuthorizeInput,
+  type GithubProjectsAuthorizeResult,
   type GithubProjectsDiscoverInput,
   type GithubProjectsDiscoverResult,
   type GithubProjectsImportInput,
@@ -25,10 +27,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as SourceControlBuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
 import * as BoardService from "./BoardService.ts";
 import * as BoardSyncRepository from "./BoardSyncRepository.ts";
+import { makeGithubProjectsAuthorizer } from "./GithubProjectsAuthorization.ts";
 import {
   buildImportedBoard,
   findStatusField,
@@ -49,6 +53,9 @@ export interface GithubProjectsImportOperations {
   readonly importProject: (
     input: GithubProjectsImportInput,
   ) => Effect.Effect<GithubProjectsImportResult, GithubProjectsRpcError>;
+  readonly authorize: (
+    input: GithubProjectsAuthorizeInput,
+  ) => Effect.Effect<GithubProjectsAuthorizeResult>;
 }
 
 export class GithubProjectsImportService extends Context.Service<
@@ -121,6 +128,22 @@ export const make = Effect.gen(function* () {
   const boardService = yield* BoardService.BoardService;
   const syncRepo = yield* BoardSyncRepository.make;
   const drivers = yield* SourceControlBuiltInDrivers.SourceControlDrivers;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const serverScope = yield* Effect.scope;
+  // The grant happens in gh's own sign-in; once it succeeds, the driver drops its cached token.
+  const authorizer = yield* makeGithubProjectsAuthorizer(
+    {
+      spawner,
+      refreshCredentials: (host) =>
+        drivers.get(SourceControlProviderKind.make("github")).pipe(
+          Effect.flatMap((driver) =>
+            driver?.refreshCredentials ? driver.refreshCredentials(host) : Effect.void,
+          ),
+          Effect.ignore,
+        ),
+    },
+    serverScope,
+  );
 
   // The GitHub driver owns the credential and quota state, so Projects reads go through it.
   const resolveClient = Effect.fn("GithubProjectsImportService.resolveClient")(function* (
@@ -157,6 +180,7 @@ export const make = Effect.gen(function* () {
     const boards = boardService.forSession(session);
 
     return {
+      authorize: (input) => authorizer.authorize(input),
       discover: Effect.fn("GithubProjectsImportService.discover")(function* (input) {
         const client = yield* resolveClient(input.host);
         const projects = yield* call(() => client.listProjects(input.ownerLogin));
