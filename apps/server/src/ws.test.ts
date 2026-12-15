@@ -178,6 +178,7 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as BoardTest from "./vanator/boards/BoardService.testkit.ts";
+import * as BoardExecutionService from "./vanator/boards/BoardExecutionService.ts";
 import * as GithubProjectsImportService from "./vanator/boards/GithubProjectsImportService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
@@ -1679,6 +1680,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   BoardTest.layer,
+  Layer.mock(BoardExecutionService.BoardExecutionService)({}),
   Layer.mock(GithubProjectsImportService.GithubProjectsImportService)({
     forSession: () => ({}) as never,
   }),
