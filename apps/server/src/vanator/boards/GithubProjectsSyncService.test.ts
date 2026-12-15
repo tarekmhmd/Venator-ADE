@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthSessionId, SourceControlProviderKind, type Board } from "@t3tools/contracts";
+import { AuthSessionId, SourceControlProviderKind, ThreadId, type Board } from "@t3tools/contracts";
 import type {
   GitHubProjectsTransportCall,
   GitHubProjectsTransportResult,
@@ -18,8 +18,10 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SourceControlBuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
+import { VanatorDatabase } from "../policy/VanatorStore.ts";
 import * as BoardService from "./BoardService.ts";
 import * as BoardTest from "./BoardService.testkit.ts";
+import * as BoardSyncRepository from "./BoardSyncRepository.ts";
 import * as GithubProjectsImportService from "./GithubProjectsImportService.ts";
 import * as GithubProjectsSyncService from "./GithubProjectsSyncService.ts";
 
@@ -1346,5 +1348,574 @@ describe("GithubProjectsSyncService", () => {
         expect((yield* boards.get({ boardId })).tasks).toHaveLength(3);
       }).pipe(Effect.provide(makeTestLayer(server, filename)), Effect.scoped);
     }).pipe(Effect.provide(NodeServices.layer));
+  });
+
+  it.effect(
+    "retries on optimistic version conflict without losing concurrent user edits or execution state",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        const initial = yield* boards.get({ boardId: imported.board.id });
+        const issueTask = initial.tasks.find((t) => t.githubItemId === "PVTI_issue_1")!;
+        const draftTask = initial.tasks.find((t) => t.githubItemId === "PVTI_draft_null_status")!;
+
+        // Remote changes the issue title while sync is in flight.
+        const remoteIssue = server.items.find((i) => i.id === "PVTI_issue_1")!;
+        remoteIssue.content.title = "Remote updated issue";
+        remoteIssue.updatedAt = "2026-01-10T00:00:00Z";
+
+        // Simulate concurrent user edit + agent execution write during GitHub network I/O.
+        let injectedConcurrentEdits = false;
+        server.setIntercept((op) =>
+          Effect.gen(function* () {
+            if (op === "ProjectItemsPage" && !injectedConcurrentEdits) {
+              injectedConcurrentEdits = true;
+              const live = yield* boards.get({ boardId: imported.board.id });
+              yield* boards
+                .updateTask({
+                  ...ref(live.board),
+                  taskId: draftTask.id,
+                  patch: { title: "Concurrent user edit" },
+                })
+                .pipe(Effect.orDie);
+              yield* boards
+                .recordExecution({
+                  boardId: imported.board.id,
+                  taskId: issueTask.id,
+                  state: "running",
+                  threadId: ThreadId.make("thread:concurrent-exec"),
+                  branch: "board/concurrent",
+                })
+                .pipe(Effect.orDie);
+            }
+            return null;
+          }).pipe(Effect.orDie),
+        );
+
+        const synced = yield* syncService.sync({ boardId: imported.board.id });
+        expect(synced.summary.pulled).toBe(1);
+
+        const after = yield* boards.get({ boardId: imported.board.id });
+        const afterIssue = after.tasks.find((t) => t.id === issueTask.id)!;
+        const afterDraft = after.tasks.find((t) => t.id === draftTask.id)!;
+        expect(afterIssue.title).toBe("Remote updated issue");
+        expect(afterIssue.executionState).toBe("running");
+        expect(afterIssue.links.threadIds).toContain(ThreadId.make("thread:concurrent-exec"));
+        expect(afterIssue.links.branch).toBe("board/concurrent");
+        expect(afterDraft.title).toBe("Concurrent user edit");
+
+        // Verify resolveConflict also rebases on concurrent edit without losing it.
+        const preConflict = yield* boards.get({ boardId: imported.board.id });
+        yield* boards.updateTask({
+          ...ref(preConflict.board),
+          taskId: issueTask.id,
+          patch: { title: "Local conflicting title" },
+        });
+        remoteIssue.content.title = "Remote conflicting title";
+        remoteIssue.updatedAt = "2026-01-11T00:00:00Z";
+        server.setIntercept(null);
+        const conflicted = yield* syncService.sync({ boardId: imported.board.id });
+        expect(conflicted.syncState.conflicts).toHaveLength(1);
+
+        let injectedDuringResolve = false;
+        server.setIntercept((op) =>
+          Effect.gen(function* () {
+            if (op === "UpdateProjectIssue" && !injectedDuringResolve) {
+              injectedDuringResolve = true;
+              const live = yield* boards.get({ boardId: imported.board.id });
+              yield* boards
+                .updateTask({
+                  ...ref(live.board),
+                  taskId: draftTask.id,
+                  patch: { descriptionMd: "Concurrent edit during resolve" },
+                })
+                .pipe(Effect.orDie);
+            }
+            return null;
+          }).pipe(Effect.orDie),
+        );
+        const resolved = yield* syncService.resolveConflict({
+          boardId: imported.board.id,
+          taskId: issueTask.id,
+          field: "title",
+          resolution: "local",
+        });
+        expect(resolved.remainingConflicts).toBe(0);
+        const finalDetail = yield* boards.get({ boardId: imported.board.id });
+        expect(finalDetail.tasks.find((t) => t.id === draftTask.id)!.descriptionMd).toBe(
+          "Concurrent edit during resolve",
+        );
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect("recovers stale syncing status after a server crash so manual sync works again", () => {
+    const server = makeFakeGithubServer({ pageSize: 5 });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const filename = path.join(dir, "boards-crash-syncing.sqlite");
+
+      const boardId = yield* Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const syncRepo = yield* BoardSyncRepository.make;
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        const existing = (yield* syncRepo.getState(imported.board.id))!;
+        // Simulate server crash after writing status: "syncing".
+        yield* syncRepo.saveState({ ...existing, status: "syncing" });
+        return imported.board.id;
+      }).pipe(Effect.provide(makeTestLayer(server, filename)), Effect.scoped);
+
+      yield* Effect.gen(function* () {
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+        const status = yield* syncService.status({ boardId });
+        expect(status.syncState?.status).toBe("idle");
+        const synced = yield* syncService.sync({ boardId, force: true });
+        expect(synced.syncState.status).toBe("idle");
+      }).pipe(Effect.provide(makeTestLayer(server, filename)), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer));
+  });
+
+  it.effect(
+    "does not auto-retry non-idempotent addDraftIssue and adopts the created draft on next sync",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        const detail = yield* boards.get({ boardId: imported.board.id });
+        const created = yield* boards.createTask({
+          ...ref(detail.board),
+          columnId: detail.board.columns[0]!.id,
+          title: "Single draft only",
+          descriptionMd: "Must not duplicate",
+        });
+        const localTaskId = created.taskIds[0]!;
+
+        // Simulate GitHub committing the draft on attempt 1, then dropping the response with 503.
+        let addCalls = 0;
+        server.setIntercept((op) => {
+          if (op === "AddProjectDraftIssue") {
+            addCalls += 1;
+            server.items.push({
+              id: `PVTI_committed_draft_${addCalls}`,
+              isArchived: false,
+              createdAt: "2026-01-12T00:00:00Z",
+              updatedAt: "2026-01-12T00:00:00Z",
+              content: {
+                __typename: "DraftIssue",
+                id: `DI_committed_${addCalls}`,
+                title: "Single draft only",
+                body: "Must not duplicate",
+                createdAt: "2026-01-12T00:00:00Z",
+                updatedAt: "2026-01-12T00:00:00Z",
+                creator: { id: "U_1", login: "octocat", name: "Octocat", avatarUrl: null },
+                assignees: { nodes: [] },
+              },
+              fieldValues: new Map(),
+            });
+            return Effect.succeed({ status: 503, body: { message: "Gateway timeout" } });
+          }
+          return Effect.succeed(null);
+        });
+
+        const first = yield* syncService.sync({ boardId: imported.board.id, force: true });
+        expect(addCalls).toBe(1);
+        expect(first.summary.failed).toBe(1);
+        expect(first.syncState.queue).toHaveLength(1);
+        expect(server.items.filter((i) => i.content.title === "Single draft only")).toHaveLength(1);
+
+        server.setIntercept(null);
+        const second = yield* syncService.sync({ boardId: imported.board.id, force: true });
+        expect(second.summary.failed).toBe(0);
+        expect(second.summary.createdRemote).toBe(0);
+        expect(second.syncState.queue).toHaveLength(0);
+        expect(server.items.filter((i) => i.content.title === "Single draft only")).toHaveLength(1);
+        const after = yield* boards.get({ boardId: imported.board.id });
+        expect(after.tasks.find((t) => t.id === localTaskId)!.githubItemId).toBe(
+          "PVTI_committed_draft_1",
+        );
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect(
+    "preserves board_sync_items and board_sync_meta across delete+undo and avoids overwriting remote when baseline is missing",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+        const sql = yield* VanatorDatabase;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        yield* syncService.setSyncMode({
+          boardId: imported.board.id,
+          mode: "sync",
+          autoSyncEnabled: true,
+          autoSyncIntervalMs: 120_000,
+        });
+        const detail = yield* boards.get({ boardId: imported.board.id });
+        const issueTask = detail.tasks.find((t) => t.githubItemId === "PVTI_issue_1")!;
+        const updated = yield* boards.updateTask({
+          ...ref(detail.board),
+          taskId: issueTask.id,
+          patch: { title: "Local edit before delete" },
+        });
+        const remoteIssue = server.items.find((i) => i.id === "PVTI_issue_1")!;
+        remoteIssue.content.title = "Newer remote edit";
+        remoteIssue.updatedAt = "2026-01-12T00:00:00Z";
+
+        // Delete board and undo: sync metadata and item baselines must survive.
+        yield* boards.delete(ref(updated.board));
+        yield* boards.undo({ boardId: imported.board.id });
+
+        const statusAfterUndo = yield* syncService.status({ boardId: imported.board.id });
+        expect(statusAfterUndo.autoSync).toEqual({ enabled: true, intervalMs: 120_000 });
+
+        server.clearCalls();
+        const syncedAfterUndo = yield* syncService.sync({ boardId: imported.board.id });
+        expect(syncedAfterUndo.syncState.status).toBe("conflict");
+        expect(syncedAfterUndo.syncState.conflicts).toHaveLength(1);
+        expect(remoteIssue.content.title).toBe("Newer remote edit");
+        expect(server.mutationCalls()).toHaveLength(0);
+
+        // Even if board_sync_items is missing in sync mode, conflicting fields raise conflicts
+        // across repeated syncs and never blindly overwrite remote.
+        yield* sql`DELETE FROM board_sync_items WHERE board_id = ${imported.board.id}`;
+        server.clearCalls();
+        const missingBase1 = yield* syncService.sync({ boardId: imported.board.id });
+        expect(missingBase1.syncState.status).toBe("conflict");
+        expect(remoteIssue.content.title).toBe("Newer remote edit");
+        expect(server.mutationCalls()).toHaveLength(0);
+
+        const missingBase2 = yield* syncService.sync({ boardId: imported.board.id });
+        expect(missingBase2.syncState.status).toBe("conflict");
+        expect(remoteIssue.content.title).toBe("Newer remote edit");
+        expect(server.mutationCalls()).toHaveLength(0);
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect(
+    "preserves remote GitHub Status when a synced task moves to a local-only column",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        let detail = yield* boards.get({ boardId: imported.board.id });
+        const addedCol = yield* boards.createColumn({
+          ...ref(detail.board),
+          name: "Local QA",
+        });
+        const qaCol = addedCol.board.columns.find((c) => c.name === "Local QA")!;
+        detail = yield* boards.get({ boardId: imported.board.id });
+        const issueTask = detail.tasks.find((t) => t.githubItemId === "PVTI_issue_1")!;
+        yield* boards.moveTask({
+          ...ref(detail.board),
+          taskId: issueTask.id,
+          columnId: qaCol.id,
+        });
+
+        server.clearCalls();
+        const synced = yield* syncService.sync({ boardId: imported.board.id });
+        expect(server.calls.filter((c) => c.op === "ClearProjectItemFieldValue")).toHaveLength(0);
+        const remoteIssue = server.items.find((i) => i.id === "PVTI_issue_1")!;
+        expect(remoteIssue.fieldValues.get("PVTF_status")?.optionId).toBe("opt_todo");
+        const after = yield* boards.get({ boardId: imported.board.id });
+        expect(after.tasks.find((t) => t.id === issueTask.id)!.columnId).toBe(qaCol.id);
+        expect(synced.unsupportedFields.some((entry) => entry.reason.includes("Local QA"))).toBe(
+          true,
+        );
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect(
+    "preserves local labels, assignee, and repo edits when remote metadata did not change",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        let detail = yield* boards.get({ boardId: imported.board.id });
+        const draftTask = detail.tasks.find((t) => t.githubItemId === "PVTI_draft_null_status")!;
+        const issueTask = detail.tasks.find((t) => t.githubItemId === "PVTI_issue_1")!;
+
+        const u1 = yield* boards.updateTask({
+          ...ref(detail.board),
+          taskId: draftTask.id,
+          patch: { labels: ["local-draft-label"], repo: "acme/local-only" },
+        });
+        yield* boards.updateTask({
+          ...ref(u1.board),
+          taskId: issueTask.id,
+          patch: { labels: ["sync", "local-extra"], assigneeLogin: "localdev" },
+        });
+
+        yield* syncService.sync({ boardId: imported.board.id });
+        detail = yield* boards.get({ boardId: imported.board.id });
+        expect(detail.tasks.find((t) => t.id === draftTask.id)!.labels).toEqual([
+          "local-draft-label",
+        ]);
+        expect(detail.tasks.find((t) => t.id === draftTask.id)!.repo).toBe("acme/local-only");
+        expect(detail.tasks.find((t) => t.id === issueTask.id)!.labels).toEqual([
+          "sync",
+          "local-extra",
+        ]);
+        expect(detail.tasks.find((t) => t.id === issueTask.id)!.assigneeLogin).toBe("localdev");
+
+        // When remote issue labels actually change, sync pulls the remote change.
+        const remoteIssue = server.items.find((i) => i.id === "PVTI_issue_1")!;
+        if (remoteIssue.content.__typename === "Issue") {
+          remoteIssue.content.labels.nodes.push({
+            id: "L_2",
+            name: "remote-urgent",
+            color: "ff0000",
+            description: null,
+          });
+        }
+        yield* syncService.sync({ boardId: imported.board.id });
+        detail = yield* boards.get({ boardId: imported.board.id });
+        expect(detail.tasks.find((t) => t.id === issueTask.id)!.labels).toEqual([
+          "sync",
+          "remote-urgent",
+        ]);
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect(
+    "rolls back failed importProject atomically and retries transient 503 per GraphQL page",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 2 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+        const sql = yield* VanatorDatabase;
+
+        // Trigger a failure during initial sync metadata insert to verify atomic rollback.
+        yield* sql`
+          CREATE TRIGGER fail_sync_meta_once
+          BEFORE INSERT ON board_sync_meta
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated sync meta failure');
+          END
+        `;
+        const failedImport = yield* Effect.flip(
+          importer.importProject({
+            projectId: server.projectId,
+            source: "github-sync",
+          }),
+        );
+        expect(failedImport.code).toBe("board-error");
+        expect(yield* boards.list({})).toHaveLength(0);
+
+        yield* sql`DROP TRIGGER fail_sync_meta_once`;
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        expect(imported.importedTaskCount).toBe(3);
+
+        // Inject a single transient 503 on page 2 only; page 1 must NOT be re-fetched.
+        server.clearCalls();
+        let failedPage2Once = false;
+        server.setIntercept((op, call) => {
+          if (
+            op === "ProjectItemsPage" &&
+            call.variables?.["after"] !== undefined &&
+            !failedPage2Once
+          ) {
+            failedPage2Once = true;
+            return Effect.succeed({ status: 503, body: { message: "Temporary page 2 outage" } });
+          }
+          return Effect.succeed(null);
+        });
+
+        const fiber = yield* Effect.forkChild(
+          syncService.sync({ boardId: imported.board.id, force: true }),
+        );
+        yield* TestClock.adjust(Duration.seconds(1));
+        const synced = yield* Fiber.join(fiber);
+        expect(synced.syncState.status).toBe("idle");
+
+        const itemPageCalls = server.calls.filter((c) => c.op === "ProjectItemsPage");
+        const page1Calls = itemPageCalls.filter((c) => c.variables?.["after"] === undefined);
+        const page2Calls = itemPageCalls.filter((c) => c.variables?.["after"] !== undefined);
+        expect(page1Calls).toHaveLength(1);
+        expect(page2Calls).toHaveLength(2);
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect("prunes stale outbound draft queue entries after the local task is deleted", () => {
+    const server = makeFakeGithubServer({ pageSize: 5 });
+    return Effect.gen(function* () {
+      const importer = (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(
+        session,
+      );
+      const boards = (yield* BoardService.BoardService).forSession(session);
+      const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+      const imported = yield* importer.importProject({
+        projectId: server.projectId,
+        source: "github-sync",
+      });
+      const detail = yield* boards.get({ boardId: imported.board.id });
+      const created = yield* boards.createTask({
+        ...ref(detail.board),
+        columnId: detail.board.columns[0]!.id,
+        title: "Ephemeral draft",
+      });
+      const taskId = created.taskIds[0]!;
+
+      server.setIntercept((op) =>
+        op === "AddProjectDraftIssue"
+          ? Effect.succeed({ status: 503, body: { message: "Offline" } })
+          : Effect.succeed(null),
+      );
+      const failed = yield* syncService.sync({ boardId: imported.board.id, force: true });
+      expect(failed.syncState.queue).toHaveLength(1);
+
+      const latest = yield* boards.get({ boardId: imported.board.id });
+      yield* boards.deleteTask({ ...ref(latest.board), taskId });
+
+      server.setIntercept(null);
+      const cleaned = yield* syncService.sync({ boardId: imported.board.id, force: true });
+      expect(cleaned.syncState.queue).toHaveLength(0);
+    }).pipe(Effect.provide(makeTestLayer(server)));
+  });
+
+  it.effect(
+    "recomputes remoteHash after pushing title and description so the next sync does not churn versions",
+    () => {
+      const server = makeFakeGithubServer({ pageSize: 5 });
+      return Effect.gen(function* () {
+        const importer =
+          (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(session);
+        const boards = (yield* BoardService.BoardService).forSession(session);
+        const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+        const imported = yield* importer.importProject({
+          projectId: server.projectId,
+          source: "github-sync",
+        });
+        let detail = yield* boards.get({ boardId: imported.board.id });
+        const issueTask = detail.tasks.find((t) => t.githubItemId === "PVTI_issue_1")!;
+        const draftTask = detail.tasks.find((t) => t.githubItemId === "PVTI_draft_null_status")!;
+
+        const u1 = yield* boards.updateTask({
+          ...ref(detail.board),
+          taskId: issueTask.id,
+          patch: { title: "Pushed issue title", descriptionMd: "Pushed issue body" },
+        });
+        yield* boards.updateTask({
+          ...ref(u1.board),
+          taskId: draftTask.id,
+          patch: { title: "Pushed draft title", descriptionMd: "Pushed draft body" },
+        });
+
+        const pushed = yield* syncService.sync({ boardId: imported.board.id });
+        expect(pushed.summary.pushed).toBe(2);
+
+        const afterPush = yield* boards.get({ boardId: imported.board.id });
+        const boardVersionAfterPush = afterPush.board.version;
+        const issueVersionAfterPush = afterPush.tasks.find((t) => t.id === issueTask.id)!.version;
+        const draftVersionAfterPush = afterPush.tasks.find((t) => t.id === draftTask.id)!.version;
+
+        const resynced = yield* syncService.sync({ boardId: imported.board.id });
+        expect(resynced.summary.pulled).toBe(0);
+        expect(resynced.summary.pushed).toBe(0);
+
+        const afterResync = yield* boards.get({ boardId: imported.board.id });
+        expect(afterResync.board.version).toBe(boardVersionAfterPush);
+        expect(afterResync.tasks.find((t) => t.id === issueTask.id)!.version).toBe(
+          issueVersionAfterPush,
+        );
+        expect(afterResync.tasks.find((t) => t.id === draftTask.id)!.version).toBe(
+          draftVersionAfterPush,
+        );
+      }).pipe(Effect.provide(makeTestLayer(server)));
+    },
+  );
+
+  it.effect("stops auto-sync fibers and rejects sync once a board is archived", () => {
+    const server = makeFakeGithubServer({ pageSize: 5 });
+    return Effect.gen(function* () {
+      const importer = (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(
+        session,
+      );
+      const boards = (yield* BoardService.BoardService).forSession(session);
+      const syncService = yield* GithubProjectsSyncService.GithubProjectsSyncService;
+
+      const imported = yield* importer.importProject({
+        projectId: server.projectId,
+        source: "github-sync",
+      });
+      yield* syncService.setSyncMode({
+        boardId: imported.board.id,
+        mode: "sync",
+        autoSyncEnabled: true,
+        autoSyncIntervalMs: 60_000,
+      });
+
+      server.clearCalls();
+      yield* TestClock.adjust(Duration.seconds(60));
+      expect(server.calls.length).toBeGreaterThan(0);
+
+      const detail = yield* boards.get({ boardId: imported.board.id });
+      yield* boards.archive({ ...ref(detail.board), archived: true });
+
+      server.clearCalls();
+      yield* TestClock.adjust(Duration.seconds(180));
+      expect(server.calls).toHaveLength(0);
+
+      const archivedError = yield* Effect.flip(syncService.sync({ boardId: imported.board.id }));
+      expect(archivedError.code).toBe("validation");
+    }).pipe(Effect.provide(makeTestLayer(server)));
   });
 });
