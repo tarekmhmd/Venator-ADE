@@ -11,6 +11,7 @@ import type {
   BoardFilterId,
   BoardId,
   BoardPriority,
+  BoardRunResult,
   BoardSavedFilter,
   BoardTask,
   BoardTaskDraft,
@@ -56,6 +57,8 @@ import {
   useBoardList,
   useBoardReadPermission,
   useBoardReadiness,
+  useBoardRunPermission,
+  useBoardSyncPermission,
   useBoardWritePermission,
 } from "~/state/boards";
 import { useProjects } from "~/state/entities";
@@ -103,6 +106,7 @@ import { BoardGithubImportDialog } from "./BoardGithubImportDialog";
 import { BoardKanbanView } from "./BoardKanbanView";
 import { BoardListView } from "./BoardListView";
 import { BoardRoadmapView } from "./BoardRoadmapView";
+import { BoardRunDialog, type BoardRunDialogTarget } from "./BoardRunDialog";
 import { BoardTableView } from "./BoardTableView";
 import { BoardTaskDetailSheet, type BoardProjectOption } from "./BoardTaskDetailSheet";
 import { BoardsToolbar } from "./BoardsToolbar";
@@ -114,6 +118,7 @@ import {
   filterTasks,
   prefsToViewState,
   readStoredBoardViewState,
+  selectReadyRunnableTasks,
   sortBoardsForSwitcher,
   sortColumnsByOrder,
   sortTasks,
@@ -285,6 +290,8 @@ export function BoardsWorkspace({
   const [activityOpen, setActivityOpen] = useState(false);
   const [transferTaskTarget, setTransferTaskTarget] = useState<BoardTask | null>(null);
   const [templateTaskTarget, setTemplateTaskTarget] = useState<BoardTask | null>(null);
+  const [runDialogTarget, setRunDialogTarget] = useState<BoardRunDialogTarget | null>(null);
+  const [cancellingTaskId, setCancellingTaskId] = useState<BoardTaskId | null>(null);
 
   const activeEnvironmentId: EnvironmentId | null =
     (selectedEnvironmentId &&
@@ -306,6 +313,8 @@ export function BoardsWorkspace({
 
   const canRead = useBoardReadPermission(activeEnvironmentId);
   const canWrite = useBoardWritePermission(activeEnvironmentId);
+  const canRun = useBoardRunPermission(activeEnvironmentId);
+  const canSync = useBoardSyncPermission(activeEnvironmentId);
 
   const boardListQuery = useBoardList(activeEnvironmentId, includeArchived);
   const boards = boardListQuery.data ?? [];
@@ -398,6 +407,9 @@ export function BoardsWorkspace({
   const activeTask: BoardTask | null = selectedTaskId
     ? (allTasks.find((task) => task.id === selectedTaskId) ?? null)
     : null;
+  const readyRunnableTasks = activeBoard
+    ? selectReadyRunnableTasks(activeBoard, allTasks, readinessMap)
+    : [];
 
   const projectOptions: ReadonlyArray<BoardProjectOption> = projects
     .filter(
@@ -450,6 +462,7 @@ export function BoardsWorkspace({
   const deleteFieldCmd = useAtomCommand(boardEnvironment.deleteField, { reportFailure: false });
   const commentCmd = useAtomCommand(boardEnvironment.comment, { reportFailure: false });
   const undoCmd = useAtomCommand(boardEnvironment.undo, { reportFailure: false });
+  const cancelRunCmd = useAtomCommand(boardEnvironment.cancelRun, { reportFailure: false });
 
   const handleFailure = (cause: Parameters<typeof boardFailureMessage>[0]) => {
     const message = boardFailureMessage(cause, m);
@@ -1259,6 +1272,75 @@ export function BoardsWorkspace({
     setGithubImportOpen(true);
   };
 
+  const openRunTaskDialog = (task: BoardTask) => {
+    setDialogSeed((n) => n + 1);
+    setRunDialogTarget({ mode: "task", task });
+  };
+
+  const openRunReadyDialog = () => {
+    setDialogSeed((n) => n + 1);
+    setRunDialogTarget({ mode: "ready", readyTasks: readyRunnableTasks });
+  };
+
+  const handleCancelRun = async (task: BoardTask) => {
+    if (!activeEnvironmentId || !activeBoard || cancellingTaskId !== null) return;
+    setCancellingTaskId(task.id);
+    const result = await cancelRunCmd({
+      environmentId: activeEnvironmentId,
+      input: { boardId: activeBoard.id, taskId: task.id },
+    });
+    setCancellingTaskId(null);
+    if (result._tag === "Failure") {
+      handleFailure(result.cause);
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Cancelled run for "${{ title: task.title }}"`,
+    });
+  };
+
+  const handleRunCompleted = (result: BoardRunResult) => {
+    const queuedCount = result.queued.length;
+    const skippedCount = result.skipped.length;
+    if (queuedCount > 0 && skippedCount === 0) {
+      toastManager.add({
+        type: "success",
+        title:
+          queuedCount === 1
+            ? gt`Agent run queued for 1 task`
+            : gt`Agent runs queued for ${{ count: queuedCount }} tasks`,
+      });
+      return;
+    }
+    if (queuedCount > 0 && skippedCount > 0) {
+      toastManager.add({
+        type: "info",
+        title: gt`Queued ${{ queued: queuedCount }} tasks (${{ skipped: skippedCount }} skipped)`,
+      });
+      return;
+    }
+    const firstSkip = result.skipped[0];
+    if (!firstSkip) {
+      toastManager.add({
+        type: "info",
+        title: gt`No tasks were queued`,
+      });
+      return;
+    }
+    const skipMessage =
+      firstSkip.reason === "already-running"
+        ? gt`Task already has an active run.`
+        : firstSkip.reason === "completed"
+          ? gt`Tasks in a Done column cannot be run.`
+          : gt`No project is configured for the selected task.`;
+    toastManager.add({
+      type: "warning",
+      title: gt`No tasks were queued`,
+      description: skipMessage,
+    });
+  };
+
   const handleKeyDown = useStableCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || isCommandPaletteOpen()) return;
     if (isEditableFocused(event.target)) return;
@@ -1272,7 +1354,8 @@ export function BoardsWorkspace({
       settingsOpen ||
       activityOpen ||
       transferTaskTarget !== null ||
-      templateTaskTarget !== null
+      templateTaskTarget !== null ||
+      runDialogTarget !== null
     ) {
       return;
     }
@@ -1402,6 +1485,8 @@ export function BoardsWorkspace({
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenActivity={() => setActivityOpen(true)}
         onOpenCreateTask={() => openCreateTaskDialog()}
+        onOpenRunReady={openRunReadyDialog}
+        onSelectTask={selectTask}
         onUndo={() => void handleUndo()}
         onRefresh={handleRefresh}
         onPopoutBoard={
@@ -1411,7 +1496,12 @@ export function BoardsWorkspace({
         }
         refreshing={boardListQuery.isPending || boardDetailQuery.isPending}
         canWrite={canWrite}
+        canRun={canRun}
+        canSync={canSync}
         readOnly={readOnly}
+        readyTaskCount={readyRunnableTasks.length}
+        allTasks={allTasks}
+        customFields={customFields}
         viewState={currentViewState}
         onChangeView={(view) => updateViewState((prev) => ({ ...prev, view }))}
         onChangeGroupBy={(groupBy: BoardGroupBy) =>
@@ -1622,6 +1712,7 @@ export function BoardsWorkspace({
         </Empty>
       ) : currentViewState.view === "kanban" ? (
         <BoardKanbanView
+          environmentId={activeEnvironmentId}
           board={activeBoard}
           allTasks={allTasks}
           visibleTasks={visibleTasks}
@@ -1629,6 +1720,8 @@ export function BoardsWorkspace({
           selectedTaskId={selectedTaskId}
           selectedTaskIds={selectedTaskIds}
           readOnly={readOnly}
+          canRun={canRun}
+          cancellingTaskId={cancellingTaskId}
           onSelectTask={selectTask}
           onToggleTaskSelected={handleToggleTaskSelected}
           onQuickCreateTask={handleQuickCreateTask}
@@ -1637,6 +1730,9 @@ export function BoardsWorkspace({
           }
           onDuplicateTask={(task) => void handleDuplicateTask(task)}
           onDeleteTask={(task) => void handleDeleteTask(task)}
+          onOpenThread={handleOpenThread}
+          onRunTask={openRunTaskDialog}
+          onCancelRun={(task) => void handleCancelRun(task)}
           onReorderColumn={(columnId, beforeColumnId) =>
             void handleReorderColumn(columnId, beforeColumnId)
           }
@@ -1647,6 +1743,7 @@ export function BoardsWorkspace({
         />
       ) : currentViewState.view === "table" ? (
         <BoardTableView
+          environmentId={activeEnvironmentId}
           board={activeBoard}
           tasks={visibleTasks}
           customFields={customFields}
@@ -1657,6 +1754,8 @@ export function BoardsWorkspace({
           selectedTaskId={selectedTaskId}
           selectedTaskIds={selectedTaskIds}
           readOnly={readOnly}
+          canRun={canRun}
+          cancellingTaskId={cancellingTaskId}
           onChangeSort={handleSortFieldFromTable}
           onSelectTask={selectTask}
           onToggleTaskSelected={handleToggleTaskSelected}
@@ -1665,10 +1764,14 @@ export function BoardsWorkspace({
           onChangePriority={(taskId, priority) => void handleUpdateTask(taskId, { priority })}
           onDuplicateTask={(task) => void handleDuplicateTask(task)}
           onDeleteTask={(task) => void handleDeleteTask(task)}
+          onOpenThread={handleOpenThread}
+          onRunTask={openRunTaskDialog}
+          onCancelRun={(task) => void handleCancelRun(task)}
           onOpenCreateTask={openCreateTaskDialog}
         />
       ) : currentViewState.view === "list" ? (
         <BoardListView
+          environmentId={activeEnvironmentId}
           board={activeBoard}
           allTasks={allTasks}
           visibleTasks={visibleTasks}
@@ -1677,6 +1780,8 @@ export function BoardsWorkspace({
           selectedTaskId={selectedTaskId}
           selectedTaskIds={selectedTaskIds}
           readOnly={readOnly}
+          canRun={canRun}
+          cancellingTaskId={cancellingTaskId}
           onSelectTask={selectTask}
           onToggleTaskSelected={handleToggleTaskSelected}
           onMoveTask={(taskId, columnId, beforeTaskId) =>
@@ -1684,6 +1789,9 @@ export function BoardsWorkspace({
           }
           onDuplicateTask={(task) => void handleDuplicateTask(task)}
           onDeleteTask={(task) => void handleDeleteTask(task)}
+          onOpenThread={handleOpenThread}
+          onRunTask={openRunTaskDialog}
+          onCancelRun={(task) => void handleCancelRun(task)}
           onOpenCreateTask={openCreateTaskDialog}
         />
       ) : (
@@ -1715,6 +1823,8 @@ export function BoardsWorkspace({
           projects={projectOptions}
           otherBoardsCount={writableOtherBoards.length}
           readOnly={readOnly}
+          canRun={canRun}
+          cancellingRun={activeTask !== null && cancellingTaskId === activeTask.id}
           onClose={() => selectTask(null)}
           onSelectTask={selectTask}
           onUpdateTask={handleUpdateTask}
@@ -1734,6 +1844,8 @@ export function BoardsWorkspace({
           }}
           onDeleteTask={(task) => void handleDeleteTask(task)}
           onOpenThread={handleOpenThread}
+          onRunTask={openRunTaskDialog}
+          onCancelRun={(task) => void handleCancelRun(task)}
         />
       ) : null}
 
@@ -1863,6 +1975,20 @@ export function BoardsWorkspace({
             }}
             onSubmit={handleSaveTemplateSubmit}
           />
+
+          {activeEnvironmentId ? (
+            <BoardRunDialog
+              key={`run-dialog:${dialogSeed}`}
+              open={runDialogTarget !== null}
+              environmentId={activeEnvironmentId}
+              board={activeBoard}
+              target={runDialogTarget}
+              onOpenChange={(open) => {
+                if (!open) setRunDialogTarget(null);
+              }}
+              onCompleted={handleRunCompleted}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
