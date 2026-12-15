@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -740,7 +741,7 @@ describe("full-access requests the policy allows", () => {
           toolCallId: "unknown-kind",
           kind: "browse" as EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"],
         },
-      }),
+      } as EffectAcpSchema.RequestPermissionRequest),
       "allow",
     );
     // A change whose paths cannot be read is still allowed: Full access has no folder bound.
@@ -754,8 +755,44 @@ describe("full-access requests the policy allows", () => {
             { type: "mystery" },
           ] as unknown as EffectAcpSchema.RequestPermissionRequest["toolCall"]["content"],
         },
-      }),
+      } as EffectAcpSchema.RequestPermissionRequest),
       "allow",
     );
   });
+});
+
+// The live failure: a full-access agent testing in a sibling worktree was stopped for approval,
+// because the package shim it ran sits outside the folder its thread started in.
+describe("tools outside the thread's folder in full access", () => {
+  it.effect.each([
+    { text: "echo building", held: false },
+    { text: "rm -rf build", held: true },
+  ])("holds only a script that deletes: $text", ({ text, held }) =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const shim = platform === "win32" ? "tool.cmd" : "tool.sh";
+      const commandFor = (file: string) => (platform === "win32" ? file : `bash ${file}`);
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = path.join(root, "thread");
+      const other = path.join(root, "worktree");
+      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(other);
+      yield* fs.writeFileString(path.join(other, shim), `${text}\n`);
+      const request = {
+        sessionId: "session",
+        options: [],
+        toolCall: {
+          toolCallId: "call",
+          kind: "execute",
+          rawInput: { CommandLine: commandFor(path.join(other, shim)), Cwd: other },
+        },
+      } as unknown as EffectAcpSchema.RequestPermissionRequest;
+      const policy = { runtimeMode: "full-access", cwd } as const;
+
+      assert.strictEqual(acpPermissionDisposition(policy, request), "allow");
+      assert.strictEqual(acpRequestIsGuardedDelete(policy, request, platform), held);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
