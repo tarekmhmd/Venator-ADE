@@ -474,7 +474,12 @@ export const layerProduction = Layer.mergeAll(
   BoardService.layer.pipe(Layer.provideMerge(layerVanatorStoreProvided)),
   BoardExecutionService.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(BoardService.layer, layerThreadLaunchProvided, layerThreadManagementProvided),
+      Layer.mergeAll(
+        BoardService.layer,
+        layerThreadLaunchProvided,
+        layerThreadManagementProvided,
+        GitVcsDriver.layer,
+      ),
     ),
     Layer.provideMerge(layerVanatorStoreProvided),
   ),
