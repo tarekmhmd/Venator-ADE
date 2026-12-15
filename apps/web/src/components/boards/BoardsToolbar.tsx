@@ -2,10 +2,13 @@ import type {
   Board,
   BoardColumn,
   BoardColumnId,
+  BoardCustomField,
   BoardFilterId,
   BoardId,
   BoardPriority,
   BoardSavedFilter,
+  BoardTask,
+  BoardTaskId,
   EnvironmentId,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
@@ -30,6 +33,7 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   PinIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -94,12 +98,19 @@ export interface BoardsToolbarProps {
   readonly onOpenSettings: () => void;
   readonly onOpenActivity: () => void;
   readonly onOpenCreateTask: () => void;
+  readonly onOpenRunReady: () => void;
+  readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onUndo: () => void;
   readonly onRefresh: () => void;
   readonly onPopoutBoard: (() => void) | null;
   readonly refreshing: boolean;
   readonly canWrite: boolean;
+  readonly canRun: boolean;
+  readonly canSync: boolean;
   readonly readOnly: boolean;
+  readonly readyTaskCount: number;
+  readonly allTasks: ReadonlyArray<BoardTask>;
+  readonly customFields: ReadonlyArray<BoardCustomField>;
   readonly viewState: BoardViewState;
   readonly onChangeView: (view: BoardViewMode) => void;
   readonly onChangeGroupBy: (groupBy: BoardGroupBy) => void;
@@ -167,12 +178,19 @@ export function BoardsToolbar({
   onOpenSettings,
   onOpenActivity,
   onOpenCreateTask,
+  onOpenRunReady,
+  onSelectTask,
   onUndo,
   onRefresh,
   onPopoutBoard,
   refreshing,
   canWrite,
+  canRun,
+  canSync,
   readOnly,
+  readyTaskCount,
+  allTasks,
+  customFields,
   viewState,
   onChangeView,
   onChangeGroupBy,
@@ -417,7 +435,17 @@ export function BoardsToolbar({
             </Menu>
           ) : null}
 
-          {activeBoard ? <BoardHeaderSyncSlot board={activeBoard} readOnly={readOnly} /> : null}
+          {activeBoard ? (
+            <BoardHeaderSyncSlot
+              board={activeBoard}
+              readOnly={readOnly}
+              environmentId={activeEnvironmentId}
+              canSync={canSync}
+              tasks={allTasks}
+              customFields={customFields}
+              onSelectTask={onSelectTask}
+            />
+          ) : null}
 
           {!isPopout && environments.length > 1 && activeEnvironmentId ? (
             <div className="hidden w-40 md:block">
@@ -489,6 +517,34 @@ export function BoardsToolbar({
                   onClick={onPopoutBoard}
                 >
                   <ExternalLinkIcon className="size-3.5" />
+                </Button>
+              }
+            />
+          ) : null}
+
+          {activeBoard && canRun && activeBoard.archivedAt === null ? (
+            <SharedTooltipTrigger
+              label={
+                readyTaskCount > 0
+                  ? gt`Run all ready idle tasks with a parallel limit`
+                  : gt`No ready idle tasks to run`
+              }
+              render={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={readyTaskCount === 0}
+                  onClick={onOpenRunReady}
+                >
+                  <PlayIcon className="size-3.5" />
+                  <span>
+                    <T>Run ready</T>
+                  </span>
+                  {readyTaskCount > 0 ? (
+                    <Badge size="sm" variant="info">
+                      {readyTaskCount}
+                    </Badge>
+                  ) : null}
                 </Button>
               }
             />
