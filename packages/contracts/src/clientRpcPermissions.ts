@@ -116,6 +116,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.boardsUndo]: AuthOrchestrationOperateScope,
   [WS_METHODS.boardsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.boardsGithubDiscover]: AuthOrchestrationReadScope,
+  [WS_METHODS.boardsGithubAuthorize]: AuthOrchestrationOperateScope,
   [WS_METHODS.boardsGithubPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.boardsGithubImport]: AuthOrchestrationOperateScope,
   [WS_METHODS.boardsRunTask]: AuthOrchestrationOperateScope,
