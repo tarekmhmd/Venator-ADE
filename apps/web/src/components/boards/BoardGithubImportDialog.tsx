@@ -44,6 +44,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { useBoardColumnRoleLabel } from "./BoardPresenters";
 import type { BoardProjectOption } from "./BoardTaskDetailSheet";
+import { defaultBoardFormScope, isBoardScopeValid } from "./boards.logic";
 
 export interface BoardGithubImportDialogProps {
   readonly open: boolean;
@@ -86,7 +87,7 @@ export function BoardGithubImportDialog({
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<GithubProjectsPreviewResult | null>(null);
   const [boardName, setBoardName] = useState("");
-  const [scope, setScope] = useState<typeof BoardScope.Type>("workspace");
+  const [scope, setScope] = useState<typeof BoardScope.Type>(() => defaultBoardFormScope());
   const [projectIdRef, setProjectIdRef] = useState<ProjectId | null>(null);
   const [sourceMode, setSourceMode] = useState<"github-import" | "github-readonly" | "github-sync">(
     "github-import",
@@ -174,8 +175,10 @@ export function BoardGithubImportDialog({
     void runPreview({ ownerLogin: owner, projectNumber: num });
   };
 
+  const scopeValid = isBoardScopeValid(scope, projectIdRef);
+
   const handleImport = async () => {
-    if (!preview || importing) return;
+    if (!preview || importing || !scopeValid) return;
     setImporting(true);
     setErrorCode(null);
     setErrorMessage(null);
@@ -515,6 +518,13 @@ export function BoardGithubImportDialog({
                       onValueChange={(value) => {
                         if (value === "personal" || value === "workspace" || value === "global") {
                           setScope(value);
+                          if (
+                            value === "workspace" &&
+                            projectIdRef === null &&
+                            projects.length > 0
+                          ) {
+                            setProjectIdRef(projects[0]!.id);
+                          }
                         }
                       }}
                     >
@@ -669,7 +679,7 @@ export function BoardGithubImportDialog({
           </DialogClose>
           {step === "preview" ? (
             <Button
-              disabled={importing || boardName.trim().length === 0}
+              disabled={importing || boardName.trim().length === 0 || !scopeValid}
               onClick={() => void handleImport()}
             >
               {importing ? (
