@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as BoardExecutionService from "./BoardExecutionService.ts";
 import { boardRunPrompt } from "./boardRunPrompt.ts";
 import * as BoardService from "./BoardService.ts";
@@ -60,6 +61,9 @@ function fakeThreads() {
         }),
     }),
     Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: undefined } as never),
+    Layer.mock(GitVcsDriver.GitVcsDriver)({
+      execute: () => Effect.succeed({ stdout: "abc123\n" } as never),
+    }),
   );
   return { launches, interrupts, set, layer };
 }
@@ -126,6 +130,7 @@ describe("BoardExecutionService", () => {
         yield* service.tick;
         detail = yield* boards.get({ boardId });
         assert.strictEqual(detail.tasks[0]!.executionState, "awaiting-review");
+        assert.deepStrictEqual(detail.tasks[0]!.links.commits, ["abc123"]);
         assert.strictEqual(detail.tasks[0]!.columnId, column("review")(detail.board.columns));
 
         const version = detail.board.version;
