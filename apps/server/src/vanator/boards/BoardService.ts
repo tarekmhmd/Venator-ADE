@@ -39,7 +39,11 @@ type Operations = {
   readonly [K in Exclude<keyof typeof BoardInputs, "subscribe">]: (
     input: BoardInput<K>,
   ) => Effect.Effect<BoardResult<K>, BoardFailure>;
-} & { readonly subscribe: () => Stream.Stream<BoardChange> };
+} & {
+  readonly subscribe: () => Stream.Stream<BoardChange>;
+  /** Saves an already-built board in one transaction. Server-side only, not an RPC. */
+  readonly importBoard: (detail: BoardDetail) => Effect.Effect<BoardResult<"create">, BoardFailure>;
+};
 
 export class BoardService extends Context.Service<
   BoardService,
@@ -198,6 +202,20 @@ const make = Effect.gen(function* () {
       }),
       create: Effect.fn("BoardService.create")(function* (input: BoardInput<"create">) {
         return yield* saveNew(createBoard(input, DateTime.formatIso(yield* DateTime.now)));
+      }, commit),
+      importBoard: Effect.fn("BoardService.importBoard")(function* (detail: BoardDetail) {
+        const result = yield* saveNew(detail);
+        for (const task of detail.tasks) {
+          yield* repo.append({
+            id: BoardActivityId.make(SecureRandom.uuidV4Unsafe()),
+            boardId: detail.board.id,
+            taskId: task.id,
+            kind: "created",
+            actor: subject,
+            createdAt: task.createdAt,
+          });
+        }
+        return result;
       }, commit),
       duplicate: Effect.fn("BoardService.duplicate")(function* (input: BoardInput<"duplicate">) {
         const original = yield* repo.get(input.boardId, input.version);
