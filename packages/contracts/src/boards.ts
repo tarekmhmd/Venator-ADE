@@ -457,6 +457,7 @@ export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
     "invalid-parent",
     "no-undo",
     "read-only",
+    "run-not-allowed",
     "storage",
   ]),
 }) {
