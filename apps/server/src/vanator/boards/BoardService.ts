@@ -6,12 +6,19 @@ import {
   BoardFilterId,
   BoardTemplateId,
   BoardFailure,
+  BoardVersionConflict,
   type AuthSessionId,
   type BoardChange,
   type BoardDetail,
+  type BoardId,
   type BoardInput,
   type BoardInputs,
   type BoardResult,
+  type BoardTask,
+  type BoardTaskId,
+  type ExecutionState,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -43,6 +50,23 @@ type Operations = {
   readonly subscribe: () => Stream.Stream<BoardChange>;
   /** Saves an already-built board in one transaction. Server-side only, not an RPC. */
   readonly importBoard: (detail: BoardDetail) => Effect.Effect<BoardResult<"create">, BoardFailure>;
+  /**
+   * Writes what an agent run did to a task. Server-side only, not an RPC. It takes no
+   * version, and is allowed on read-only boards, where it never moves the card.
+   */
+  readonly recordExecution: (input: ExecutionRecord) => Effect.Effect<void, BoardFailure>;
+};
+
+export type ExecutionRecord = {
+  readonly boardId: BoardId;
+  readonly taskId: BoardTaskId;
+  readonly state: ExecutionState;
+  readonly threadId?: ThreadId;
+  readonly runId?: RunId;
+  readonly error?: string;
+  readonly branch?: string;
+  readonly worktreePath?: string;
+  readonly pullRequests?: ReadonlyArray<string>;
 };
 
 export class BoardService extends Context.Service<
@@ -54,6 +78,7 @@ export class BoardService extends Context.Service<
 
 const isBoardFailure = Schema.is(BoardFailure);
 const isBoardError = Schema.is(BoardError);
+const isVersionConflict = Schema.is(BoardVersionConflict);
 function mapFailure(error: unknown): BoardFailure {
   if (isBoardFailure(error)) return error;
   return new BoardError({ reason: "storage" });
@@ -76,6 +101,40 @@ function replace<T extends { readonly id: string }>(
   if (!id) return [...items, item];
   requireItem(items, id);
   return items.map((current) => (current.id === id ? item : current));
+}
+
+/** The task as a run leaves it, or null when it already says all of that. */
+function executionUpdate(task: BoardTask, input: ExecutionRecord): BoardTask | null {
+  const { threadIds, pullRequests } = task.links;
+  const links = {
+    ...task.links,
+    threadIds:
+      input.threadId && !threadIds.includes(input.threadId)
+        ? [...threadIds, input.threadId]
+        : threadIds,
+    ...(input.branch ? { branch: input.branch } : {}),
+    ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+    pullRequests: Array.from(new Set([...pullRequests, ...(input.pullRequests ?? [])])),
+  };
+  const same =
+    task.executionState === input.state &&
+    task.lastError === input.error &&
+    (!input.threadId || task.lastThreadId === input.threadId) &&
+    (!input.runId || task.lastRunId === input.runId) &&
+    links.threadIds === threadIds &&
+    links.branch === task.links.branch &&
+    links.worktreePath === task.links.worktreePath &&
+    links.pullRequests.length === pullRequests.length;
+  if (same) return null;
+  // A run that reports no error clears the last one.
+  return {
+    ...Struct.omit(task, ["lastError"]),
+    executionState: input.state,
+    links,
+    ...(input.error === undefined ? {} : { lastError: input.error }),
+    ...(input.threadId ? { lastThreadId: input.threadId } : {}),
+    ...(input.runId ? { lastRunId: input.runId } : {}),
+  };
 }
 
 const make = Effect.gen(function* () {
@@ -217,6 +276,49 @@ const make = Effect.gen(function* () {
         }
         return result;
       }, commit),
+      recordExecution: Effect.fn("BoardService.recordExecution")(
+        function* (input: ExecutionRecord) {
+          const original = yield* repo.get(input.boardId).pipe(Effect.mapError(mapFailure));
+          const task = original.tasks.find((t) => t.id === input.taskId);
+          if (!task) return yield* new BoardError({ reason: "not-found" });
+          const next = executionUpdate(task, input);
+          // Nothing to say means no version bump, so people editing are not disturbed.
+          if (!next) return;
+          const stateChanged = input.state !== task.executionState;
+          const editor = new BoardEditor(original, DateTime.formatIso(yield* DateTime.now));
+          const target = original.board.executionMapping[input.state];
+          yield* domain(() => {
+            // Only a change of state moves the card, so a person can move it back.
+            if (
+              original.board.source !== "github-readonly" &&
+              stateChanged &&
+              target &&
+              target !== task.columnId
+            )
+              editor.move([task.id], target);
+            editor.tasks = editor.tasks.map((t) =>
+              t.id === task.id
+                ? {
+                    ...next,
+                    columnId: t.columnId,
+                    order: t.order,
+                    version: task.version + 1,
+                    updatedAt: editor.now,
+                  }
+                : t,
+            );
+            editor.events.set(task.id, "updated");
+          });
+          yield* commit(
+            Effect.gen(function* () {
+              yield* repo.get(input.boardId, original.board.version);
+              yield* repo.save(original, editor);
+              yield* log(editor, stateChanged ? `Agent run: ${input.state}` : undefined);
+            }),
+          );
+        },
+        Effect.retry({ times: 3, while: isVersionConflict }),
+      ),
       duplicate: Effect.fn("BoardService.duplicate")(function* (input: BoardInput<"duplicate">) {
         const original = yield* repo.get(input.boardId, input.version);
         const now = DateTime.formatIso(yield* DateTime.now);
