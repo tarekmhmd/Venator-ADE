@@ -2,13 +2,18 @@ import type {
   Board,
   BoardColumn,
   BoardColumnId,
+  BoardCustomField,
+  BoardFieldId,
   BoardPriority,
   BoardReadiness,
+  BoardSyncMode,
   BoardTask,
   BoardTaskId,
   BoardView,
   BoardViewPrefs,
+  EnvironmentId,
   ExecutionState,
+  ThreadId,
 } from "@t3tools/contracts";
 
 export type BoardViewMode = typeof BoardView.Type;
@@ -83,11 +88,22 @@ export interface BoardTaskExecutionExtensionProps {
   readonly board: Board;
   readonly task: BoardTask;
   readonly readOnly: boolean;
+  readonly environmentId?: EnvironmentId | null;
+  readonly canRun?: boolean;
+  readonly cancelling?: boolean;
+  readonly onOpenThread?: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask?: (task: BoardTask) => void;
+  readonly onCancelRun?: (task: BoardTask) => void;
 }
 
 export interface BoardHeaderSyncExtensionProps {
   readonly board: Board;
   readonly readOnly: boolean;
+  readonly environmentId?: EnvironmentId | null;
+  readonly canSync?: boolean;
+  readonly tasks?: ReadonlyArray<BoardTask>;
+  readonly customFields?: ReadonlyArray<BoardCustomField>;
+  readonly onSelectTask?: (taskId: BoardTaskId) => void;
 }
 
 export const BOARD_PRIORITIES: ReadonlyArray<typeof BoardPriority.Type> = [
@@ -808,4 +824,109 @@ export function writeStoredBoardViewState(boardId: string, state: BoardViewState
       JSON.stringify({ view: state.view, prefs: viewStateToPrefs(state) }),
     );
   } catch {}
+}
+
+export const ACTIVE_EXECUTION_STATES: ReadonlySet<ExecutionState> = new Set([
+  "queued",
+  "running",
+  "waiting-approval",
+  "waiting-input",
+  "blocked-by-dependency",
+]);
+
+export function isTaskExecutionActive(state: ExecutionState): boolean {
+  return ACTIVE_EXECUTION_STATES.has(state);
+}
+
+export function canRetryTaskExecution(state: ExecutionState): boolean {
+  return (
+    state === "failed" ||
+    state === "cancelled" ||
+    state === "awaiting-review" ||
+    state === "completed" ||
+    state === "paused"
+  );
+}
+
+export function isTaskInDoneColumn(board: Board, task: BoardTask): boolean {
+  const column = board.columns.find((col) => col.id === task.columnId);
+  return column?.role === "done";
+}
+
+export function selectReadyRunnableTasks(
+  board: Board,
+  tasks: ReadonlyArray<BoardTask>,
+  readinessMap: ReadonlyMap<BoardTaskId, BoardReadinessEntry>,
+): ReadonlyArray<BoardTask> {
+  const doneColumnIds = new Set(
+    board.columns.filter((col) => col.role === "done").map((col) => col.id),
+  );
+  return tasks.filter((task) => {
+    if (doneColumnIds.has(task.columnId)) return false;
+    if (task.executionState !== "idle") return false;
+    const entry = readinessMap.get(task.id);
+    return entry ? entry.ready : task.blockedByTaskIds.length === 0;
+  });
+}
+
+export function formatShortCommitSha(sha: string): string {
+  const trimmed = sha.trim();
+  return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
+}
+
+export const BOARD_AUTO_SYNC_INTERVAL_OPTIONS: ReadonlyArray<number> = [
+  60_000, 300_000, 900_000, 1_800_000, 3_600_000,
+];
+
+export function syncModeForBoardSource(source: Board["source"]): BoardSyncMode {
+  if (source === "github-sync") return "sync";
+  if (source === "github-readonly") return "readonly";
+  return "import";
+}
+
+const CUSTOM_FIELD_CONFLICT_PREFIX = "customField:";
+
+export function parseConflictFieldKey(
+  field: string,
+  customFields: ReadonlyArray<BoardCustomField>,
+): {
+  readonly kind: "title" | "descriptionMd" | "status" | "customField" | "unknown";
+  readonly customFieldName?: string;
+} {
+  if (field === "title") return { kind: "title" };
+  if (field === "descriptionMd") return { kind: "descriptionMd" };
+  if (field === "status") return { kind: "status" };
+  if (field.startsWith(CUSTOM_FIELD_CONFLICT_PREFIX)) {
+    const fieldId = field.slice(CUSTOM_FIELD_CONFLICT_PREFIX.length) as BoardFieldId;
+    const match = customFields.find((entry) => entry.id === fieldId);
+    return match ? { kind: "customField", customFieldName: match.name } : { kind: "customField" };
+  }
+  return { kind: "unknown" };
+}
+
+export function formatConflictValue(field: string, value: unknown, board: Board): string | null {
+  if (value === null || value === undefined) return null;
+  if (field === "status" && typeof value === "string") {
+    const optionMap = board.githubLink?.columnOptionMap;
+    if (optionMap) {
+      for (const [columnId, optionId] of Object.entries(optionMap)) {
+        if (optionId === value) {
+          const column = board.columns.find((col) => col.id === columnId);
+          if (column) return column.name;
+        }
+      }
+    }
+    return value.trim().length > 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    return value.length > 0 ? value : null;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }
