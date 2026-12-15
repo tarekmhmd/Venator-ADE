@@ -6,6 +6,7 @@ import type {
   GitHubProjectsTransportResult,
 } from "@t3tools/source-control-github/projects";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1127,6 +1128,7 @@ describe("GithubProjectsSyncService", () => {
 
       const nowMs = yield* Clock.currentTimeMillis;
       const retryAtMs = nowMs + 120_000;
+      const retryAtIso = DateTime.formatIso(DateTime.makeUnsafe(retryAtMs));
       server.setIntercept(() =>
         Effect.succeed({
           status: 429,
@@ -1135,7 +1137,7 @@ describe("GithubProjectsSyncService", () => {
             rateLimit: {
               limit: 5000,
               remaining: 0,
-              resetAt: new Date(retryAtMs).toISOString(),
+              resetAt: retryAtIso,
             },
           },
         }),
@@ -1143,11 +1145,11 @@ describe("GithubProjectsSyncService", () => {
 
       const rateLimited = yield* Effect.flip(syncService.sync({ boardId: imported.board.id }));
       expect(rateLimited.code).toBe("rate-limited");
-      expect(rateLimited.retryAt).toBe(new Date(retryAtMs).toISOString());
+      expect(rateLimited.retryAt).toBe(retryAtIso);
 
       const status = yield* syncService.status({ boardId: imported.board.id });
       expect(status.lastErrorCode).toBe("rate-limited");
-      expect(status.nextRetryAt).toBe(new Date(retryAtMs).toISOString());
+      expect(status.nextRetryAt).toBe(retryAtIso);
 
       server.clearCalls();
       const skipped = yield* Effect.flip(syncService.sync({ boardId: imported.board.id }));
