@@ -4,6 +4,9 @@ import {
   BoardId,
   BoardTaskId,
   PositiveInt,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
   type Board,
   type BoardColumn,
   type BoardTask,
@@ -12,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_BOARD_FILTER,
+  buildBoardRunConfig,
   buildReadinessMap,
   canRetryTaskExecution,
   columnWipStatus,
@@ -20,12 +24,14 @@ import {
   computeColumnDropTarget,
   computeRoadmapLayout,
   computeTaskDropTarget,
+  defaultBoardFormScope,
   defaultBoardViewState,
   filterTasks,
   formatConflictValue,
   formatEstimateMinutes,
   formatShortCommitSha,
   groupTasks,
+  isBoardScopeValid,
   isTaskExecutionActive,
   isTaskInDoneColumn,
   parseConflictFieldKey,
@@ -404,5 +410,68 @@ describe("boards.logic", () => {
     expect(formatConflictValue("title", "New title", board)).toBe("New title");
     expect(formatConflictValue("title", "", board)).toBeNull();
     expect(formatConflictValue("descriptionMd", null, board)).toBeNull();
+  });
+
+  it("defaults new board scope to personal and requires a project for workspace scope", () => {
+    const projectId = ProjectId.make("project-1");
+    expect(defaultBoardFormScope()).toBe("personal");
+    expect(defaultBoardFormScope(null)).toBe("personal");
+    expect(defaultBoardFormScope({ scope: "workspace" })).toBe("workspace");
+    expect(isBoardScopeValid("personal", null)).toBe(true);
+    expect(isBoardScopeValid("global", null)).toBe(true);
+    expect(isBoardScopeValid("workspace", null)).toBe(false);
+    expect(isBoardScopeValid("workspace", projectId)).toBe(true);
+  });
+
+  it("forwards startFromOrigin for new worktree runs and strips worktree options for existing threads", () => {
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5",
+    };
+    const projectId = ProjectId.make("project-1");
+    const threadId = ThreadId.make("thread-existing");
+
+    const newWorktree = buildBoardRunConfig({
+      modelSelection,
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+      usingExistingThread: false,
+      selectedThreadId: threadId,
+      useWorktree: true,
+      baseRef: " origin/main ",
+      startFromOrigin: true,
+      selectedProjectId: projectId,
+      instructions: " Run tests ",
+    });
+    expect(newWorktree).toEqual({
+      modelSelection,
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+      useWorktree: true,
+      baseRef: "origin/main",
+      startFromOrigin: true,
+      projectId,
+      instructions: "Run tests",
+    });
+
+    const existingThread = buildBoardRunConfig({
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      usingExistingThread: true,
+      selectedThreadId: threadId,
+      useWorktree: true,
+      baseRef: "origin/main",
+      startFromOrigin: true,
+      selectedProjectId: projectId,
+      instructions: "",
+    });
+    expect(existingThread).toEqual({
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      useWorktree: false,
+      threadId,
+    });
   });
 });
