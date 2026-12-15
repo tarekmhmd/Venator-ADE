@@ -205,7 +205,11 @@ function validateGraph(tasks: ReadonlyArray<BoardTask>, kind: "parent" | "depend
 export function validate(detail: BoardDetail) {
   const { board, tasks, customFields, templates } = detail;
   if (board.scope === "workspace" && !board.projectId) fail("invalid-project");
-  for (const id of Object.values(board.executionMapping)) if (id) requireItem(board.columns, id);
+  for (const id of Object.values(board.executionMapping)) {
+    if (!id) continue;
+    const column = requireItem(board.columns, id);
+    if (column.role === "done") fail("invalid-position");
+  }
   const fields = new Map<string, BoardCustomField>(customFields.map((f) => [f.id, f]));
   for (const item of [...tasks, ...templates.map((t) => t.task)]) {
     for (const [key, value] of Object.entries(item.customFields ?? {})) {
