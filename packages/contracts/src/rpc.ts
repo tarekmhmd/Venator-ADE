@@ -17,6 +17,17 @@ import {
   GithubProjectsPreviewResult,
   GithubProjectsRpcError,
 } from "./boards.ts";
+import {
+  GithubProjectsResolveConflictInput,
+  GithubProjectsResolveConflictResult,
+  GithubProjectsSetSyncModeInput,
+  GithubProjectsSetSyncModeResult,
+  GithubProjectsStatusInput,
+  GithubProjectsStatusResult,
+  GithubProjectsSyncInput,
+  GithubProjectsSyncResult,
+  GithubProjectsSyncRpcError,
+} from "./boardsSync.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -766,6 +777,10 @@ export const WS_METHODS = {
   boardsGithubDiscover: "boards.github.discover",
   boardsGithubPreview: "boards.github.preview",
   boardsGithubImport: "boards.github.import",
+  boardsGithubSync: "boards.github.sync",
+  boardsGithubStatus: "boards.github.status",
+  boardsGithubResolveConflict: "boards.github.resolveConflict",
+  boardsGithubSetSyncMode: "boards.github.setSyncMode",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2877,6 +2892,26 @@ const boardRpcs = [
     payload: GithubProjectsImportInput,
     success: GithubProjectsImportResult,
     error: GithubProjectsRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubSync, {
+    payload: GithubProjectsSyncInput,
+    success: GithubProjectsSyncResult,
+    error: GithubProjectsSyncRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubStatus, {
+    payload: GithubProjectsStatusInput,
+    success: GithubProjectsStatusResult,
+    error: GithubProjectsSyncRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubResolveConflict, {
+    payload: GithubProjectsResolveConflictInput,
+    success: GithubProjectsResolveConflictResult,
+    error: GithubProjectsSyncRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubSetSyncMode, {
+    payload: GithubProjectsSetSyncModeInput,
+    success: GithubProjectsSetSyncModeResult,
+    error: GithubProjectsSyncRpcError,
   }),
 ] as const;
 
