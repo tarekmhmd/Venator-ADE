@@ -22,6 +22,11 @@ export interface DeleteGuardInput {
   readonly platform: NodeJS.Platform;
   readonly homeDir?: string;
   readonly realPath?: (candidate: string) => string | undefined;
+  /**
+   * The text of a script file, or undefined when it cannot be read whole. A script outside the
+   * roots runs only when this shows it deletes nothing; without it, every such script is held.
+   */
+  readonly readScript?: (candidate: string) => string | undefined;
   /** Which shell runs the command. Claude's Bash tool is Git Bash even on Windows. Defaults by platform. */
   readonly shell?: "posix" | "powershell";
   /** The work tree git really uses from `cwd` (honors core.worktree and GIT_* env), or undefined. */
@@ -58,12 +63,21 @@ const isWithinRoot = (path: Path.Path, candidate: string, root: string) => {
  */
 export function hostDeleteGuardProbes(
   platform: NodeJS.Platform,
-): Pick<DeleteGuardInput, "realPath" | "gitWorkTree"> {
+): Pick<DeleteGuardInput, "realPath" | "readScript" | "gitWorkTree"> {
   if (platform !== HostProcess.Platform.defaultValue()) return {};
   return {
     realPath: (candidate) => {
       try {
         return NodeFS.realpathSync.native(candidate);
+      } catch {
+        return undefined;
+      }
+    },
+    readScript: (candidate) => {
+      try {
+        const stats = NodeFS.statSync(candidate);
+        if (!stats.isFile() || stats.size > MAX_INSPECTED_SCRIPT_BYTES) return undefined;
+        return NodeFS.readFileSync(candidate, "utf8");
       } catch {
         return undefined;
       }
@@ -346,6 +360,16 @@ const PYTHON_DELETE_RE =
 
 const SCRIPT_DELETE_RE =
   /\b(?:unlink|rmdir|rmtree|rm_rf|remove_(?:tree|dir|entry)(?:_secure)?|FileUtils\.(?:rm\w*|remove\w*)|File\.delete)\b|\.delete\s*\(/i;
+
+const MAX_INSPECTED_SCRIPT_BYTES = 256 * 1024;
+
+/** Whether a script's own text shows anything that removes files or hides what it runs. */
+const scriptTextMayDelete = (text: string): boolean =>
+  hasDeleteSyntax(text) ||
+  SCRIPT_DELETE_RE.test(text) ||
+  JS_DELETE_RE.test(text) ||
+  PYTHON_DELETE_RE.test(text) ||
+  hasBase64EvalPayload(text);
 
 const normalizeVerb = (token: string): string => {
   const withoutPsModule = token.includes("\\") ? token.slice(token.lastIndexOf("\\") + 1) : token;
@@ -1646,6 +1670,63 @@ function classifyNestedInterpreter(
   return null;
 }
 
+const DATA_HEREDOC_RE = /^<<(-?)[ \t]*(['"])([A-Za-z_]\w*)\2/;
+const DATA_CONSUMER_RE = /(?:^|[;&{(])[ \t]*(?:cat|tee)(?=[ \t<>]|$)[^;&{()]*$/;
+// A pipe or substitution on the opener line can hand the body to something that runs it.
+const BODY_MAY_RUN_RE = /[|`]|\$\(|[<>]\(/;
+
+/**
+ * Drops the body of a quoted heredoc that `cat` or `tee` only writes out, so file contents are
+ * not judged as commands. Anything less certain is left as it was.
+ */
+function stripDataHeredocs(command: string): string {
+  let quote: "'" | '"' | null = null;
+  let pending: { readonly tabs: boolean; readonly delimiter: string } | null = null;
+  let lineStart = 0;
+  let kept = "";
+  let keptFrom = 0;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (ch === "\\" && quote !== "'") {
+      i += 1;
+    } else if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /[\s;&|]/.test(command[i - 1]!))) {
+      const end = command.indexOf("\n", i);
+      i = (end === -1 ? command.length : end) - 1;
+    } else if (ch === "<" && command[i + 1] === "<") {
+      const match = DATA_HEREDOC_RE.exec(command.slice(i));
+      // A second heredoc or a here-string makes the bodies ambiguous.
+      if (!match || pending || command[i + 2] === "<") return command;
+      if (!DATA_CONSUMER_RE.test(command.slice(lineStart, i))) return command;
+      pending = { tabs: match[1] === "-", delimiter: match[3]! };
+      i += match[0].length - 1;
+    } else if (ch === "\n") {
+      if (pending) {
+        if (BODY_MAY_RUN_RE.test(command.slice(lineStart, i))) return command;
+        let next = i + 1;
+        let closed = false;
+        while (next <= command.length && !closed) {
+          const newline = command.indexOf("\n", next);
+          const end = newline === -1 ? command.length : newline;
+          const line = command.slice(next, end);
+          closed = (pending.tabs ? line.replace(/^\t+/, "") : line) === pending.delimiter;
+          next = end + 1;
+        }
+        if (!closed) return command;
+        kept += command.slice(keptFrom, i + 1);
+        keptFrom = Math.min(next, command.length);
+        i = next - 1;
+        pending = null;
+      }
+      lineStart = i + 1;
+    }
+  }
+  return pending ? command : kept + command.slice(keptFrom);
+}
+
 export function classifyDeleteCommand(input: DeleteGuardInput): DeleteGuardResult {
   try {
     return classifyDeleteCommandUnguarded(input);
@@ -1660,11 +1741,12 @@ export function classifyDeleteCommand(input: DeleteGuardInput): DeleteGuardResul
 }
 
 function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardResult {
-  const command = input.command.trim();
-  if (command.length === 0) return { kind: "none" };
-
   const isWin32 = input.platform === "win32";
   const powerShellSyntax = input.shell === undefined ? isWin32 : input.shell === "powershell";
+  const written = input.command.trim();
+  const command = powerShellSyntax ? written : stripDataHeredocs(written);
+  if (command.length === 0) return { kind: "none" };
+
   const pathImpl = isWin32 ? NodePath.win32 : NodePath.posix;
   const effectPath = isWin32 ? WIN32_PATH : POSIX_PATH;
 
@@ -1869,8 +1951,22 @@ function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardRes
       candidates = bases.map((base) => pathImpl.resolve(base, scriptPath));
     }
 
-    for (const candidate of candidates) {
-      if (![...resolvedRoots, ...resolvedScriptRoots].some((root) => withinRoot(candidate, root))) {
+    // Build tools, package shims and helpers in another checkout are routine. Running one is
+    // held only when its text could delete; scripts inside the roots are not read at all.
+    const isHarmless = (file: string) => {
+      const text = input.readScript?.(file);
+      return text !== undefined && !scriptTextMayDelete(text);
+    };
+
+    for (const [index, candidate] of candidates.entries()) {
+      // The fallback base only matters if the `cd` failed; no file there means nothing runs.
+      if (index > 0 && input.realPath !== undefined && input.realPath(candidate) === undefined) {
+        continue;
+      }
+      if (
+        ![...resolvedRoots, ...resolvedScriptRoots].some((root) => withinRoot(candidate, root)) &&
+        !isHarmless(candidate)
+      ) {
         return {
           kind: "deny",
           reason: `Script "${scriptPath}" resolves to "${candidate}" outside workspace roots`,
@@ -1890,7 +1986,8 @@ function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardRes
           realResolved?.kind === "resolved" &&
           ![...effectiveRealRoots, ...effectiveRealScriptRoots].some((root) =>
             withinRoot(realResolved.path, root),
-          )
+          ) &&
+          !isHarmless(realResolved.path)
         ) {
           return {
             kind: "deny",
