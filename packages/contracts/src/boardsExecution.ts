@@ -11,6 +11,7 @@ const runConfig = {
   /** Give the task its own git worktree. Folders without git run in place. */
   useWorktree: Schema.Boolean,
   baseRef: Schema.optionalKey(TrimmedNonEmptyString),
+  startFromOrigin: Schema.optionalKey(Schema.Boolean),
   /** Project to run in when neither the task nor its board names one. */
   projectId: Schema.optionalKey(ProjectId),
   instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(20_000))),
