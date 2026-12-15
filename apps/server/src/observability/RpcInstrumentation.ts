@@ -160,6 +160,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.boardsUndo]: "boards",
   [WS_METHODS.boardsSubscribe]: "boards",
   [WS_METHODS.boardsGithubDiscover]: "boards",
+  [WS_METHODS.boardsGithubAuthorize]: "boards",
   [WS_METHODS.boardsGithubPreview]: "boards",
   [WS_METHODS.boardsGithubImport]: "boards",
   [WS_METHODS.boardsRunTask]: "boards",
