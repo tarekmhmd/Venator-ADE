@@ -2,8 +2,10 @@ import {
   BoardError,
   BoardVersionConflict,
   GithubProjectsRpcError,
+  GithubProjectsSyncRpcError,
   WS_METHODS,
   type BoardId,
+  type BoardSyncErrorCode,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -29,6 +31,7 @@ import {
 export const isBoardVersionConflict = Schema.is(BoardVersionConflict);
 export const isBoardError = Schema.is(BoardError);
 export const isGithubProjectsRpcError = Schema.is(GithubProjectsRpcError);
+export const isGithubProjectsSyncRpcError = Schema.is(GithubProjectsSyncRpcError);
 
 export function extractBoardVersionConflict(
   cause: Cause.Cause<unknown>,
@@ -53,6 +56,15 @@ export function extractGithubProjectsRpcError(
   if (isGithubProjectsRpcError(failure)) return failure;
   const squashed = Cause.squash(cause);
   return isGithubProjectsRpcError(squashed) ? squashed : null;
+}
+
+export function extractGithubProjectsSyncRpcError(
+  cause: Cause.Cause<unknown>,
+): GithubProjectsSyncRpcError | null {
+  const failure = Option.getOrNull(Cause.findErrorOption(cause));
+  if (isGithubProjectsSyncRpcError(failure)) return failure;
+  const squashed = Cause.squash(cause);
+  return isGithubProjectsSyncRpcError(squashed) ? squashed : null;
 }
 
 export function boardErrorMessage(error: BoardError, resolve: M = mFallback): string {
@@ -121,6 +133,18 @@ export function githubProjectsFailureMessage(
             "GitHub denied access to this project. Check that your token includes read:project scope and organization access.",
           ),
         );
+      case "insufficient-scope":
+        return resolve(
+          msg(
+            "Your GitHub token is missing the required project scope. Reconnect GitHub with project access and try again.",
+          ),
+        );
+      case "already-linked":
+        return githubError.existingBoardName
+          ? resolve(
+              msg`This GitHub project is already linked to board "${{ name: githubError.existingBoardName }}".`,
+            )
+          : resolve(msg("This GitHub project is already linked to another board."));
       case "rate-limited":
         return resolve(msg("GitHub API rate limit reached. Wait a few minutes before retrying."));
       case "not-found":
@@ -131,6 +155,79 @@ export function githubProjectsFailureMessage(
         return resolve(msg("Could not reach GitHub. Check your network connection and try again."));
       case "board-error":
         return githubError.message || resolve(msg("Failed to save the imported board."));
+    }
+  }
+  return boardFailureMessage(cause, resolve);
+}
+
+export function boardSyncErrorMessage(code: BoardSyncErrorCode, resolve: M = mFallback): string {
+  switch (code) {
+    case "auth-expired":
+      return resolve(
+        msg(
+          "GitHub authentication expired or is missing. Sign in to GitHub in Source Control settings and sync again.",
+        ),
+      );
+    case "missing-scope":
+      return resolve(
+        msg(
+          "Your GitHub token is missing the required project scope. Reconnect GitHub with project permissions.",
+        ),
+      );
+    case "rate-limited":
+      return resolve(
+        msg("GitHub API rate limit reached. Wait until the retry time before syncing."),
+      );
+    case "offline":
+      return resolve(msg("Could not reach GitHub. Check your network connection and try again."));
+    case "not-found":
+      return resolve(msg("The linked GitHub project or one of its items could not be found."));
+    case "conflict":
+      return resolve(msg("Sync conflicts were detected. Review and resolve each conflict below."));
+    case "partial-failure":
+      return resolve(msg("Some items failed to sync with GitHub. Retry sync to try again."));
+    case "unknown":
+      return resolve(msg("GitHub sync failed unexpectedly."));
+  }
+}
+
+export function githubProjectsSyncFailureMessage(
+  cause: Cause.Cause<unknown>,
+  resolve: M = mFallback,
+): string {
+  const syncError = extractGithubProjectsSyncRpcError(cause);
+  if (syncError !== null) {
+    switch (syncError.code) {
+      case "unauthenticated":
+        return resolve(
+          msg(
+            "GitHub authentication expired or is missing. Sign in to GitHub in Source Control settings and sync again.",
+          ),
+        );
+      case "missing-scope":
+        return resolve(
+          msg(
+            "Your GitHub token is missing the required project scope. Reconnect GitHub with project permissions.",
+          ),
+        );
+      case "rate-limited":
+        return resolve(
+          msg("GitHub API rate limit reached. Wait until the retry time before syncing."),
+        );
+      case "not-found":
+        return resolve(msg("The linked GitHub project or item could not be found."));
+      case "read-only":
+        return resolve(msg("Read-only boards cannot push local changes to GitHub."));
+      case "not-linked":
+        return resolve(msg("This board is not linked to a GitHub project."));
+      case "validation":
+        return syncError.message || resolve(msg("The GitHub sync request is not valid."));
+      case "conflict":
+        return resolve(msg("Sync conflicts must be resolved before pushing changes."));
+      case "transport":
+        return resolve(msg("Could not reach GitHub. Check your network connection and try again."));
+      case "storage":
+        return resolve(msg("A storage error occurred while saving sync state."));
     }
   }
   return boardFailureMessage(cause, resolve);
@@ -187,6 +284,11 @@ export function createBoardEnvironmentAtoms<R, E>(
     WS_METHODS.boardsActivity,
     10_000,
   );
+  const githubStatus = guardedQuery(
+    "environment-data:boards:github-status",
+    WS_METHODS.boardsGithubStatus,
+    10_000,
+  );
 
   const refreshLists = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) => {
     registry.refresh(list({ environmentId, input: {} }));
@@ -202,6 +304,7 @@ export function createBoardEnvironmentAtoms<R, E>(
     registry.refresh(detail({ environmentId, input: { boardId } }));
     registry.refresh(readiness({ environmentId, input: { boardId } }));
     registry.refresh(activity({ environmentId, input: { boardId } }));
+    registry.refresh(githubStatus({ environmentId, input: { boardId } }));
   };
 
   const refreshAfterMutation = (registry: AtomRegistry.AtomRegistry, target: BoardTargetRef) =>
@@ -256,6 +359,8 @@ export function createBoardEnvironmentAtoms<R, E>(
 
   const readPermission = createCommandPermissions(runtime, WS_METHODS.boardsList);
   const writePermission = createCommandPermissions(runtime, WS_METHODS.boardsUpdate);
+  const runPermission = createCommandPermissions(runtime, WS_METHODS.boardsRunTask);
+  const syncPermission = createCommandPermissions(runtime, WS_METHODS.boardsGithubSync);
 
   return {
     changes,
@@ -263,10 +368,13 @@ export function createBoardEnvironmentAtoms<R, E>(
     detail,
     readiness,
     activity,
+    githubStatus,
     refreshLists,
     refreshBoard,
     readPermissionAtom: readPermission.permissionAtom,
     writePermissionAtom: writePermission.permissionAtom,
+    runPermissionAtom: runPermission.permissionAtom,
+    syncPermissionAtom: syncPermission.permissionAtom,
     create: boardMutation("environment-data:boards:create", WS_METHODS.boardsCreate, () => ({})),
     update: boardMutation("environment-data:boards:update", WS_METHODS.boardsUpdate, withBoardId),
     duplicate: boardMutation(
@@ -398,6 +506,56 @@ export function createBoardEnvironmentAtoms<R, E>(
       concurrency: serialPerEnvironment,
       onSuccess: ({ environmentId }, registry, result) =>
         refreshAfterMutation(registry, { environmentId, boardId: result.board.id }),
+    }),
+    runTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:run-task",
+      tag: WS_METHODS.boardsRunTask,
+      scheduler: commandScheduler,
+      onSuccess: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
+    }),
+    runReady: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:run-ready",
+      tag: WS_METHODS.boardsRunReady,
+      scheduler: commandScheduler,
+      onSuccess: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
+    }),
+    cancelRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:run-cancel",
+      tag: WS_METHODS.boardsRunCancel,
+      scheduler: commandScheduler,
+      onSuccess: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
+    }),
+    githubSync: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:github-sync",
+      tag: WS_METHODS.boardsGithubSync,
+      scheduler: commandScheduler,
+      concurrency: serialPerEnvironment,
+      onSettled: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
+    }),
+    githubStatusCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:github-status-command",
+      tag: WS_METHODS.boardsGithubStatus,
+      scheduler: commandScheduler,
+    }),
+    githubResolveConflict: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:github-resolve-conflict",
+      tag: WS_METHODS.boardsGithubResolveConflict,
+      scheduler: commandScheduler,
+      concurrency: serialPerEnvironment,
+      onSettled: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
+    }),
+    githubSetSyncMode: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:github-set-sync-mode",
+      tag: WS_METHODS.boardsGithubSetSyncMode,
+      scheduler: commandScheduler,
+      concurrency: serialPerEnvironment,
+      onSettled: ({ environmentId, input }, registry) =>
+        refreshAfterMutation(registry, { environmentId, boardId: input.boardId }),
     }),
   };
 }
