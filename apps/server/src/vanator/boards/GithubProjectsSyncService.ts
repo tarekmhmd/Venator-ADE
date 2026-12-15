@@ -4,6 +4,7 @@ import {
   BoardColumnId,
   BoardError,
   BoardFieldId,
+  BoardVersionConflict,
   GithubProjectsSyncRpcError,
   SourceControlProviderKind,
   type Board,
@@ -32,6 +33,7 @@ import {
 import {
   GitHubProjectsClient,
   GithubProjectsTransportError,
+  computeProjectItemHash,
   isGithubProjectsAuthError,
   isGithubProjectsGraphQlError,
   isGithubProjectsNotFoundError,
@@ -65,6 +67,7 @@ import * as BoardService from "./BoardService.ts";
 import * as BoardSyncRepository from "./BoardSyncRepository.ts";
 import {
   collectUnsupportedFields,
+  customFieldConflictKey,
   parseCustomFieldConflictKey,
   planCustomFieldPush,
   snapshotFromRemoteItem,
@@ -83,11 +86,13 @@ import {
 import { orderBetween } from "./order.ts";
 
 const MAX_TRANSIENT_RETRIES = 2;
+const MAX_VERSION_CONFLICT_RETRIES = 5;
 const INITIAL_RETRY_DELAY_MS = 250;
 const BASE_COOLDOWN_MS = 30_000;
 const MAX_COOLDOWN_MS = 15 * 60_000;
 const SYNC_ACTOR = "github-sync";
 const CREATE_DRAFT_QUEUE_KIND = "create-draft";
+const GRAPHQL_MUTATION_RE = /(?:^|\n)\s*mutation\b/;
 
 const GITHUB_COLUMN_COLORS: Record<string, string> = {
   GRAY: "#64748b",
@@ -102,6 +107,7 @@ const GITHUB_COLUMN_COLORS: Record<string, string> = {
 
 const isBoardError = Schema.is(BoardError);
 const isSyncRpcError = Schema.is(GithubProjectsSyncRpcError);
+const isVersionConflict = Schema.is(BoardVersionConflict);
 
 export class GithubProjectsSyncService extends Context.Service<
   GithubProjectsSyncService,
@@ -291,12 +297,70 @@ function cloneSnapshot(snapshot: BoardSyncRepository.SyncItemSnapshot): {
   descriptionMd: string;
   statusOptionId: string | null;
   customFields: Record<BoardFieldId, SyncCustomFieldValue>;
+  labels?: ReadonlyArray<string>;
+  assigneeLogin?: string | null;
+  repo?: string | null;
+  unreconciledFields?: ReadonlyArray<string>;
 } {
   return {
     title: snapshot.title,
     descriptionMd: snapshot.descriptionMd,
     statusOptionId: snapshot.statusOptionId,
     customFields: { ...snapshot.customFields },
+    ...(snapshot.labels !== undefined ? { labels: [...snapshot.labels] } : {}),
+    ...(snapshot.assigneeLogin !== undefined ? { assigneeLogin: snapshot.assigneeLogin } : {}),
+    ...(snapshot.repo !== undefined ? { repo: snapshot.repo } : {}),
+    ...(snapshot.unreconciledFields !== undefined && snapshot.unreconciledFields.length > 0
+      ? { unreconciledFields: [...snapshot.unreconciledFields] }
+      : {}),
+  };
+}
+
+function withRecomputedItemHash(item: GithubProjectItem): GithubProjectItem {
+  return {
+    ...item,
+    contentHash: computeProjectItemHash({
+      id: item.id,
+      projectId: item.projectId,
+      contentType: item.contentType,
+      contentNodeId: item.contentNodeId,
+      isArchived: item.isArchived,
+      content: item.content,
+      fieldValues: item.fieldValues,
+    }),
+  };
+}
+
+function buildFallbackBaseSnapshot(input: {
+  readonly mode: BoardSyncMode;
+  readonly local: BoardSyncRepository.SyncItemSnapshot;
+  readonly remote: BoardSyncRepository.SyncItemSnapshot;
+}): BoardSyncRepository.SyncItemSnapshot {
+  if (input.mode !== "sync") {
+    return input.local;
+  }
+  const unreconciledFields: Array<string> = [];
+  if (!Object.is(input.local.title, input.remote.title)) unreconciledFields.push("title");
+  if (!Object.is(input.local.descriptionMd, input.remote.descriptionMd)) {
+    unreconciledFields.push("descriptionMd");
+  }
+  if (!Object.is(input.local.statusOptionId, input.remote.statusOptionId)) {
+    unreconciledFields.push("status");
+  }
+  const fieldIds = new Set<BoardFieldId>([
+    ...(Object.keys(input.local.customFields) as Array<BoardFieldId>),
+    ...(Object.keys(input.remote.customFields) as Array<BoardFieldId>),
+  ]);
+  for (const fieldId of fieldIds) {
+    const localVal = input.local.customFields[fieldId] ?? null;
+    const remoteVal = input.remote.customFields[fieldId] ?? null;
+    if (!Object.is(localVal, remoteVal)) {
+      unreconciledFields.push(customFieldConflictKey(fieldId));
+    }
+  }
+  return {
+    ...input.remote,
+    ...(unreconciledFields.length > 0 ? { unreconciledFields } : {}),
   };
 }
 
@@ -630,6 +694,14 @@ function setSnapshotField(
             : String(value);
     }
   }
+  if (next.unreconciledFields !== undefined) {
+    const remaining = next.unreconciledFields.filter((entry) => entry !== field);
+    if (remaining.length > 0) {
+      next.unreconciledFields = remaining;
+    } else {
+      delete next.unreconciledFields;
+    }
+  }
   return next;
 }
 
@@ -664,7 +736,32 @@ const make = Effect.gen(function* () {
         message: "GitHub is not available on this server.",
       });
     }
-    const transport = yield* toProjectsTransport((request) => graphql(host, request));
+    // Retry transient network/5xx errors per GraphQL read page rather than restarting
+    // multi-page pagination from page 1. Mutations are never auto-retried here.
+    const transport = yield* toProjectsTransport((request) => {
+      if (GRAPHQL_MUTATION_RE.test(request.query)) {
+        return graphql(host, request);
+      }
+      return Effect.gen(function* () {
+        let attempt = 0;
+        for (;;) {
+          const outcome = yield* graphql(host, request).pipe(Effect.result);
+          if (outcome._tag === "Success") {
+            if (outcome.success.status < 500 || attempt >= MAX_TRANSIENT_RETRIES) {
+              return outcome.success;
+            }
+          } else {
+            const mapped = toGithubProjectsError(outcome.failure, host);
+            if (!isTransientGithubError(mapped) || attempt >= MAX_TRANSIENT_RETRIES) {
+              return yield* Effect.fail(outcome.failure);
+            }
+          }
+          const delayMs = INITIAL_RETRY_DELAY_MS * 2 ** attempt;
+          attempt += 1;
+          yield* Effect.sleep(Duration.millis(delayMs));
+        }
+      });
+    });
     return new GitHubProjectsClient(transport, { host });
   });
 
@@ -705,32 +802,62 @@ const make = Effect.gen(function* () {
     return { detail, link };
   });
 
-  const persistBoardAndSyncItem = Effect.fn("GithubProjectsSyncService.persistBoardAndSyncItem")(
-    function* (input: {
-      readonly previous: BoardDetail;
+  const commitBoardChange = Effect.fn("GithubProjectsSyncService.commitBoardChange")(function* <A>(
+    boardId: BoardId,
+    initialDetail: BoardDetail,
+    prepare: (latest: BoardDetail) => {
       readonly next: BoardDetail;
       readonly activities?: ReadonlyArray<BoardActivity>;
       readonly syncItem?: BoardSyncRepository.SyncItemRecord;
-    }) {
-      yield* Effect.try({
-        try: () => validate(input.next),
-        catch: (error) => mapRepoError(error, "Synced board state failed validation."),
-      });
-      yield* boardRepo.sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* boardRepo.save(input.previous, input.next);
-            for (const activity of input.activities ?? []) {
-              yield* boardRepo.append(activity);
-            }
-            if (input.syncItem) {
-              yield* syncRepo.upsertItem(input.syncItem);
-            }
-          }),
-        )
-        .pipe(Effect.mapError((error) => mapRepoError(error, "Failed to persist synced changes.")));
+      readonly syncState?: BoardSyncState;
+      readonly syncMeta?: BoardSyncRepository.BoardSyncMeta;
+      readonly result: A;
     },
-  );
+    fallbackMessage: string,
+  ): Effect.fn.Return<
+    { readonly detail: BoardDetail; readonly result: A },
+    GithubProjectsSyncRpcError
+  > {
+    let attempt = 0;
+    const runAttempt = Effect.gen(function* () {
+      const latest = attempt === 0 ? initialDetail : yield* boardRepo.get(boardId);
+      attempt += 1;
+      const prepared = prepare(latest);
+      if (prepared.next !== latest) {
+        yield* Effect.try({
+          try: () => validate(prepared.next),
+          catch: (error) => mapRepoError(error, "Synced board state failed validation."),
+        });
+      }
+      yield* boardRepo.sql.withTransaction(
+        Effect.gen(function* () {
+          // Assert the board version inside the write transaction so concurrent edits
+          // trigger a retry that rebases onto the latest state instead of clobbering.
+          yield* boardRepo.get(boardId, latest.board.version);
+          if (prepared.next !== latest) {
+            yield* boardRepo.save(latest, prepared.next);
+          }
+          for (const activity of prepared.activities ?? []) {
+            yield* boardRepo.append(activity);
+          }
+          if (prepared.syncItem) {
+            yield* syncRepo.upsertItem(prepared.syncItem);
+          }
+          if (prepared.syncState) {
+            yield* syncRepo.saveState(prepared.syncState);
+          }
+          if (prepared.syncMeta) {
+            yield* syncRepo.saveMeta(boardId, prepared.syncMeta);
+          }
+        }),
+      );
+      return { detail: prepared.next, result: prepared.result };
+    });
+    return yield* runAttempt.pipe(
+      Effect.retry({ times: MAX_VERSION_CONFLICT_RETRIES, while: isVersionConflict }),
+      Effect.mapError((error) => mapRepoError(error, fallbackMessage)),
+    );
+  });
 
   const pushSingleField = Effect.fn("GithubProjectsSyncService.pushSingleField")(function* (input: {
     readonly host: string;
@@ -846,6 +973,13 @@ const make = Effect.gen(function* () {
     return yield* lockFor(boardId).withPermits(1)(
       Effect.gen(function* () {
         const loaded = yield* loadLinkedBoard(boardId);
+        if (loaded.detail.board.archivedAt !== null) {
+          yield* stopAutoSyncFiber(boardId);
+          return yield* new GithubProjectsSyncRpcError({
+            code: "validation",
+            message: "Archived boards cannot be synced.",
+          });
+        }
         let currentDetail = loaded.detail;
         let link = loaded.link;
         const existingState = yield* syncRepo
@@ -899,12 +1033,14 @@ const make = Effect.gen(function* () {
             );
 
           const fetchResult = yield* Effect.gen(function* () {
-            const structure = yield* callGithubWithRetry(host, () =>
-              client.getProjectStructure(link.projectId),
-            );
-            const remoteItems = yield* callGithubWithRetry(host, () =>
-              client.listProjectItems(link.projectId),
-            );
+            const structure = yield* Effect.tryPromise({
+              try: () => client.getProjectStructure(link.projectId),
+              catch: (error) => toGithubProjectsError(error, host),
+            });
+            const remoteItems = yield* Effect.tryPromise({
+              try: () => client.listProjectItems(link.projectId),
+              catch: (error) => toGithubProjectsError(error, host),
+            });
             return { structure, remoteItems };
           }).pipe(Effect.result);
 
@@ -945,19 +1081,30 @@ const make = Effect.gen(function* () {
           const { structure, remoteItems } = fetchResult.success;
           let boardChanged = false;
 
-          const reconciled = reconcileProjectStructure(currentDetail, link, structure, startedAt);
-          if (reconciled.changed) {
-            yield* persistBoardAndSyncItem({
-              previous: currentDetail,
-              next: reconciled.detail,
-            });
-            currentDetail = reconciled.detail;
-            link = reconciled.link;
+          const structureOutcome = yield* commitBoardChange(
+            boardId,
+            currentDetail,
+            (latest) => {
+              const latestLink = latest.board.githubLink ?? link;
+              const reconciled = reconcileProjectStructure(
+                latest,
+                latestLink,
+                structure,
+                startedAt,
+              );
+              return {
+                next: reconciled.changed ? reconciled.detail : latest,
+                result: { changed: reconciled.changed, link: reconciled.link },
+              };
+            },
+            "Failed to persist synced project structure.",
+          );
+          currentDetail = structureOutcome.detail;
+          link = structureOutcome.result.link;
+          if (structureOutcome.result.changed) {
             boardChanged = true;
           }
 
-          const fallbackColumnId = currentDetail.board.columns[0]!.id;
-          const optionToColumn = buildOptionToColumnMap(link);
           const extraUnsupported: Array<BoardSyncUnsupportedField> = [];
           const itemFailures: Array<BoardSyncItemFailure> = [];
           const nextConflicts: Array<BoardSyncConflictEntry> = [];
@@ -983,10 +1130,17 @@ const make = Effect.gen(function* () {
 
           const tasksById = new Map<BoardTask["id"], BoardTask>();
           const tasksByGithubId = new Map<string, BoardTask>();
-          for (const task of currentDetail.tasks) {
-            tasksById.set(task.id, task);
-            if (task.githubItemId) tasksByGithubId.set(task.githubItemId, task);
-          }
+          const syncDetailCache = (nextDetail: BoardDetail) => {
+            currentDetail = nextDetail;
+            if (nextDetail.board.githubLink) link = nextDetail.board.githubLink;
+            tasksById.clear();
+            tasksByGithubId.clear();
+            for (const entry of currentDetail.tasks) {
+              tasksById.set(entry.id, entry);
+              if (entry.githubItemId) tasksByGithubId.set(entry.githubItemId, entry);
+            }
+          };
+          syncDetailCache(currentDetail);
 
           for (const record of storedRecords) {
             const existsLocally = tasksById.has(record.taskId);
@@ -1065,302 +1219,434 @@ const make = Effect.gen(function* () {
             if (!task) {
               const adoptedTask = findPendingDraftTaskForRemote(remoteItem);
               if (adoptedTask) {
-                const linkedTask: BoardTask = {
-                  ...adoptedTask,
-                  githubItemId: remoteItem.id,
-                  ...(remoteItem.contentNodeId !== null
-                    ? { githubContentId: remoteItem.contentNodeId }
-                    : {}),
-                  githubNodeId: remoteItem.id,
-                  lastSyncedAt: nowIso,
-                  remoteHash: remoteItem.contentHash,
-                  updatedAt: nowIso,
-                  version: adoptedTask.version + 1,
-                };
-                const nextDetail: BoardDetail = {
-                  ...currentDetail,
-                  board: {
-                    ...currentDetail.board,
-                    updatedAt: nowIso,
-                    version: currentDetail.board.version + 1,
-                  },
-                  tasks: currentDetail.tasks.map((entry) =>
-                    entry.id === linkedTask.id ? linkedTask : entry,
-                  ),
-                };
-                const adoptedRecord: BoardSyncRepository.SyncItemRecord = {
+                const adoptedOutcome = yield* commitBoardChange(
                   boardId,
-                  taskId: linkedTask.id,
-                  githubItemId: remoteItem.id,
-                  githubContentId: remoteItem.contentNodeId,
-                  contentType: remoteItem.contentType,
-                  issueState: null,
-                  baseSnapshot: remoteSnapshot,
-                  baseHash: BoardSyncRepository.hashSyncSnapshot(remoteSnapshot),
-                  remoteUpdatedAt: remoteItem.updatedAt,
-                  lastSyncedAt: nowIso,
-                  deletedLocally: false,
-                };
-                yield* persistBoardAndSyncItem({
-                  previous: currentDetail,
-                  next: nextDetail,
-                  syncItem: adoptedRecord,
-                });
-                currentDetail = nextDetail;
-                boardChanged = true;
-                workingQueue = workingQueue.filter(
-                  (entry) =>
-                    !(
-                      entry.kind === CREATE_DRAFT_QUEUE_KIND &&
-                      entry.payload["taskId"] === linkedTask.id
-                    ),
+                  currentDetail,
+                  (latest) => {
+                    const currentCandidate = latest.tasks.find(
+                      (entry) => entry.id === adoptedTask.id,
+                    );
+                    if (!currentCandidate) {
+                      return { next: latest, result: null };
+                    }
+                    const linkedTask: BoardTask = {
+                      ...currentCandidate,
+                      githubItemId: remoteItem.id,
+                      ...(remoteItem.contentNodeId !== null
+                        ? { githubContentId: remoteItem.contentNodeId }
+                        : {}),
+                      githubNodeId: remoteItem.id,
+                      lastSyncedAt: nowIso,
+                      remoteHash: remoteItem.contentHash,
+                      updatedAt: nowIso,
+                      version: currentCandidate.version + 1,
+                    };
+                    const nextDetail: BoardDetail = {
+                      ...latest,
+                      board: {
+                        ...latest.board,
+                        updatedAt: nowIso,
+                        version: latest.board.version + 1,
+                      },
+                      tasks: latest.tasks.map((entry) =>
+                        entry.id === linkedTask.id ? linkedTask : entry,
+                      ),
+                    };
+                    const adoptedRecord: BoardSyncRepository.SyncItemRecord = {
+                      boardId,
+                      taskId: linkedTask.id,
+                      githubItemId: remoteItem.id,
+                      githubContentId: remoteItem.contentNodeId,
+                      contentType: remoteItem.contentType,
+                      issueState: null,
+                      baseSnapshot: remoteSnapshot,
+                      baseHash: BoardSyncRepository.hashSyncSnapshot(remoteSnapshot),
+                      remoteUpdatedAt: remoteItem.updatedAt,
+                      lastSyncedAt: nowIso,
+                      deletedLocally: false,
+                    };
+                    return {
+                      next: nextDetail,
+                      syncItem: adoptedRecord,
+                      result: { linkedTask, adoptedRecord },
+                    };
+                  },
+                  "Failed to persist adopted GitHub draft.",
                 );
-                task = linkedTask;
-                record = adoptedRecord;
-                tasksById.set(linkedTask.id, linkedTask);
-                tasksByGithubId.set(remoteItem.id, linkedTask);
-                recordsByTaskId.set(linkedTask.id, adoptedRecord);
-                recordsByGithubId.set(remoteItem.id, adoptedRecord);
+                syncDetailCache(adoptedOutcome.detail);
+                if (adoptedOutcome.result !== null) {
+                  const { linkedTask, adoptedRecord } = adoptedOutcome.result;
+                  boardChanged = true;
+                  workingQueue = workingQueue.filter(
+                    (entry) =>
+                      !(
+                        entry.kind === CREATE_DRAFT_QUEUE_KIND &&
+                        entry.payload["taskId"] === linkedTask.id
+                      ),
+                  );
+                  task = linkedTask;
+                  record = adoptedRecord;
+                  recordsByTaskId.set(linkedTask.id, adoptedRecord);
+                  recordsByGithubId.set(remoteItem.id, adoptedRecord);
+                }
               }
             }
 
             if (!task) {
               const statusOptionId = statusOf(remoteItem, link.statusFieldId ?? null).optionId;
-              const columnId =
-                (statusOptionId !== null ? optionToColumn.get(statusOptionId) : undefined) ??
-                fallbackColumnId;
-              const order = nextOrderForColumn(currentDetail.tasks, columnId);
-              const createdTask = buildTaskFromRemoteItem({
-                board: currentDetail.board,
-                item: remoteItem,
-                link,
-                columnId,
-                order,
-                now: nowIso,
-              });
-              let nextCustomFields = currentDetail.customFields;
-              for (const [fieldId, val] of Object.entries(createdTask.customFields) as Array<
-                [BoardFieldId, SyncCustomFieldValue]
-              >) {
-                nextCustomFields = ensureOptionPresent(nextCustomFields, fieldId, val);
-              }
-              const nextDetail: BoardDetail = {
-                ...currentDetail,
-                board: {
-                  ...currentDetail.board,
-                  updatedAt: nowIso,
-                  version: currentDetail.board.version + 1,
-                },
-                customFields: nextCustomFields,
-                tasks: [...currentDetail.tasks, createdTask],
-              };
-              const newRecord: BoardSyncRepository.SyncItemRecord = {
+              const createdOutcome = yield* commitBoardChange(
                 boardId,
-                taskId: createdTask.id,
-                githubItemId: remoteItem.id,
-                githubContentId: remoteItem.contentNodeId,
-                contentType: remoteItem.contentType,
-                issueState:
-                  content.type === "issue" || content.type === "pull_request"
-                    ? content.state
-                    : null,
-                baseSnapshot: remoteSnapshot,
-                baseHash: BoardSyncRepository.hashSyncSnapshot(remoteSnapshot),
-                remoteUpdatedAt: remoteItem.updatedAt,
-                lastSyncedAt: nowIso,
-                deletedLocally: false,
-              };
-              yield* persistBoardAndSyncItem({
-                previous: currentDetail,
-                next: nextDetail,
-                activities: [
-                  {
-                    id: BoardActivityId.make(SecureRandom.uuidV4Unsafe()),
+                currentDetail,
+                (latest) => {
+                  const latestLink = latest.board.githubLink ?? link;
+                  const latestFallback = latest.board.columns[0]!.id;
+                  const latestOptionToColumn = buildOptionToColumnMap(latestLink);
+                  const columnId =
+                    (statusOptionId !== null
+                      ? latestOptionToColumn.get(statusOptionId)
+                      : undefined) ?? latestFallback;
+                  const order = nextOrderForColumn(latest.tasks, columnId);
+                  const createdTask = buildTaskFromRemoteItem({
+                    board: latest.board,
+                    item: remoteItem,
+                    link: latestLink,
+                    columnId,
+                    order,
+                    now: nowIso,
+                  });
+                  let nextCustomFields = latest.customFields;
+                  for (const [fieldId, val] of Object.entries(createdTask.customFields) as Array<
+                    [BoardFieldId, SyncCustomFieldValue]
+                  >) {
+                    nextCustomFields = ensureOptionPresent(nextCustomFields, fieldId, val);
+                  }
+                  const nextDetail: BoardDetail = {
+                    ...latest,
+                    board: {
+                      ...latest.board,
+                      updatedAt: nowIso,
+                      version: latest.board.version + 1,
+                    },
+                    customFields: nextCustomFields,
+                    tasks: [...latest.tasks, createdTask],
+                  };
+                  const newRecord: BoardSyncRepository.SyncItemRecord = {
                     boardId,
                     taskId: createdTask.id,
-                    actor: SYNC_ACTOR,
-                    createdAt: nowIso,
-                    kind: "created",
-                  },
-                ],
-                syncItem: newRecord,
-              });
-              currentDetail = nextDetail;
+                    githubItemId: remoteItem.id,
+                    githubContentId: remoteItem.contentNodeId,
+                    contentType: remoteItem.contentType,
+                    issueState:
+                      content.type === "issue" || content.type === "pull_request"
+                        ? content.state
+                        : null,
+                    baseSnapshot: remoteSnapshot,
+                    baseHash: BoardSyncRepository.hashSyncSnapshot(remoteSnapshot),
+                    remoteUpdatedAt: remoteItem.updatedAt,
+                    lastSyncedAt: nowIso,
+                    deletedLocally: false,
+                  };
+                  return {
+                    next: nextDetail,
+                    activities: [
+                      {
+                        id: BoardActivityId.make(SecureRandom.uuidV4Unsafe()),
+                        boardId,
+                        taskId: createdTask.id,
+                        actor: SYNC_ACTOR,
+                        createdAt: nowIso,
+                        kind: "created",
+                      },
+                    ],
+                    syncItem: newRecord,
+                    result: { createdTask, newRecord },
+                  };
+                },
+                "Failed to persist synced remote task.",
+              );
+              syncDetailCache(createdOutcome.detail);
+              const { createdTask, newRecord } = createdOutcome.result;
               boardChanged = true;
-              tasksById.set(createdTask.id, createdTask);
-              tasksByGithubId.set(remoteItem.id, createdTask);
               recordsByTaskId.set(createdTask.id, newRecord);
               recordsByGithubId.set(remoteItem.id, newRecord);
               pulled += 1;
               continue;
             }
 
-            const baseSnapshot = record?.baseSnapshot ?? remoteSnapshot;
-            const localSnapshot = snapshotFromTask(task, link, {
-              baseStatusOptionId: baseSnapshot.statusOptionId,
-              fallbackColumnId,
-            });
-            const merge = threeWayMergeItem({
-              taskId: task.id,
-              base: baseSnapshot,
-              local: localSnapshot,
-              remote: remoteSnapshot,
-              remoteUpdatedAt: remoteItem.updatedAt,
-            });
-            for (const conflict of merge.conflicts) nextConflicts.push(conflict);
-
-            const workingBase = cloneSnapshot(merge.nextBaseAfterLocalAndConverged);
-            const pullFieldEntries = Object.entries(merge.pullCustomFields) as Array<
-              [BoardFieldId, SyncCustomFieldValue]
-            >;
-            const hasPullFieldChange =
-              merge.pullTitle !== undefined ||
-              merge.pullDescriptionMd !== undefined ||
-              merge.pullStatusOptionId !== undefined ||
-              pullFieldEntries.length > 0;
-
-            const linkedContent =
-              content.type === "issue" || content.type === "pull_request" ? content : null;
-            const nextLabels = (linkedContent?.labels ?? []).map((label) =>
-              toBoardName(label.name),
-            );
-            const nextAssignee = content.assignees[0]?.login ?? null;
-            const nextRepo = linkedContent?.repository?.nameWithOwner ?? null;
-            const nextGithubIssue = content.type === "issue" ? content.url : undefined;
-            const nextPrLinks =
-              content.type === "pull_request"
-                ? task.links.pullRequests.includes(content.url)
-                  ? task.links.pullRequests
-                  : [...task.links.pullRequests, content.url]
-                : task.links.pullRequests;
-            const hasMetaChange =
-              !sameStringArray(task.labels, nextLabels) ||
-              task.assigneeLogin !== nextAssignee ||
-              task.repo !== nextRepo ||
-              task.links.githubIssue !== nextGithubIssue ||
-              !sameStringArray(task.links.pullRequests, nextPrLinks) ||
-              task.githubContentId !== (remoteItem.contentNodeId ?? undefined) ||
-              task.remoteHash !== remoteItem.contentHash;
-
-            if (hasPullFieldChange || hasMetaChange || merge.hasConvergedChanges || !record) {
-              let nextCustomFields = currentDetail.customFields;
-              const nextTaskCustomFields: Record<BoardFieldId, SyncCustomFieldValue> = {
-                ...task.customFields,
-              };
-              for (const [fieldId, val] of pullFieldEntries) {
-                if (val === null) {
-                  delete nextTaskCustomFields[fieldId];
-                } else {
-                  nextCustomFields = ensureOptionPresent(nextCustomFields, fieldId, val);
-                  nextTaskCustomFields[fieldId] = val;
+            const existingRecord = record;
+            const targetTaskId = task.id;
+            const pullOutcome = yield* commitBoardChange(
+              boardId,
+              currentDetail,
+              (latest) => {
+                const latestTask = latest.tasks.find((entry) => entry.id === targetTaskId);
+                if (!latestTask) {
+                  return { next: latest, result: null };
                 }
-              }
+                const latestLink = latest.board.githubLink ?? link;
+                const latestFallback = latest.board.columns[0]!.id;
+                const latestOptionToColumn = buildOptionToColumnMap(latestLink);
+                const localSnapshot = snapshotFromTask(latestTask, latestLink, {
+                  ...(existingRecord
+                    ? { baseStatusOptionId: existingRecord.baseSnapshot.statusOptionId }
+                    : {}),
+                  fallbackColumnId: latestFallback,
+                });
+                const baseSnapshot =
+                  existingRecord?.baseSnapshot ??
+                  buildFallbackBaseSnapshot({
+                    mode,
+                    local: localSnapshot,
+                    remote: remoteSnapshot,
+                  });
+                const merge = threeWayMergeItem({
+                  taskId: latestTask.id,
+                  base: baseSnapshot,
+                  local: localSnapshot,
+                  remote: remoteSnapshot,
+                  remoteUpdatedAt: remoteItem.updatedAt,
+                });
+                const workingBase = cloneSnapshot(merge.nextBaseAfterLocalAndConverged);
+                const pullFieldEntries = Object.entries(merge.pullCustomFields) as Array<
+                  [BoardFieldId, SyncCustomFieldValue]
+                >;
+                const hasPullFieldChange =
+                  merge.pullTitle !== undefined ||
+                  merge.pullDescriptionMd !== undefined ||
+                  merge.pullStatusOptionId !== undefined ||
+                  pullFieldEntries.length > 0;
 
-              const existingTaskId = task.id;
-              let nextColumnId = task.columnId;
-              let nextOrder = task.order;
-              let moved = false;
-              if (merge.pullStatusOptionId !== undefined) {
-                const mappedColumn =
-                  merge.pullStatusOptionId !== null
-                    ? (optionToColumn.get(merge.pullStatusOptionId) ?? fallbackColumnId)
-                    : fallbackColumnId;
-                if (mappedColumn !== task.columnId) {
-                  nextColumnId = mappedColumn;
-                  nextOrder = nextOrderForColumn(
-                    currentDetail.tasks.filter((entry) => entry.id !== existingTaskId),
-                    mappedColumn,
-                  );
-                  moved = true;
+                const linkedContent =
+                  content.type === "issue" || content.type === "pull_request" ? content : null;
+                const remoteLabels = linkedContent
+                  ? linkedContent.labels.map((label) => toBoardName(label.name))
+                  : undefined;
+                const remoteAssignee = content.assignees[0]?.login ?? null;
+                const remoteRepo = linkedContent
+                  ? (linkedContent.repository?.nameWithOwner ?? null)
+                  : undefined;
+
+                const pullRemoteMetaWithoutBase = !existingRecord && mode !== "sync";
+                const nextLabels =
+                  remoteLabels !== undefined &&
+                  (pullRemoteMetaWithoutBase ||
+                    (existingRecord?.baseSnapshot.labels !== undefined &&
+                      !sameStringArray(remoteLabels, existingRecord.baseSnapshot.labels)))
+                    ? remoteLabels
+                    : latestTask.labels;
+                const nextAssignee =
+                  pullRemoteMetaWithoutBase ||
+                  (existingRecord?.baseSnapshot.assigneeLogin !== undefined &&
+                    remoteAssignee !== existingRecord.baseSnapshot.assigneeLogin)
+                    ? remoteAssignee
+                    : latestTask.assigneeLogin;
+                const nextRepo =
+                  remoteRepo !== undefined &&
+                  (pullRemoteMetaWithoutBase ||
+                    (existingRecord?.baseSnapshot.repo !== undefined &&
+                      remoteRepo !== existingRecord.baseSnapshot.repo))
+                    ? remoteRepo
+                    : latestTask.repo;
+
+                if (remoteLabels !== undefined) workingBase.labels = remoteLabels;
+                workingBase.assigneeLogin = remoteAssignee;
+                if (remoteRepo !== undefined) workingBase.repo = remoteRepo;
+
+                const nextGithubIssue = content.type === "issue" ? content.url : undefined;
+                const nextPrLinks =
+                  content.type === "pull_request"
+                    ? latestTask.links.pullRequests.includes(content.url)
+                      ? latestTask.links.pullRequests
+                      : [...latestTask.links.pullRequests, content.url]
+                    : latestTask.links.pullRequests;
+                const hasMetaChange =
+                  !sameStringArray(latestTask.labels, nextLabels) ||
+                  latestTask.assigneeLogin !== nextAssignee ||
+                  latestTask.repo !== nextRepo ||
+                  latestTask.links.githubIssue !== nextGithubIssue ||
+                  !sameStringArray(latestTask.links.pullRequests, nextPrLinks) ||
+                  latestTask.githubContentId !== (remoteItem.contentNodeId ?? undefined) ||
+                  latestTask.remoteHash !== remoteItem.contentHash;
+                const nextBaseHash = BoardSyncRepository.hashSyncSnapshot(workingBase);
+                const hasBaseChange = !existingRecord || existingRecord.baseHash !== nextBaseHash;
+
+                const unmappedLocalColumn =
+                  canPush &&
+                  latestLink.statusFieldId !== null &&
+                  latestLink.statusFieldId !== undefined &&
+                  !Object.hasOwn(latestLink.columnOptionMap ?? {}, latestTask.columnId) &&
+                  !(baseSnapshot.statusOptionId === null && latestTask.columnId === latestFallback)
+                    ? (latest.board.columns.find((col) => col.id === latestTask.columnId)?.name ??
+                      latestTask.columnId)
+                    : null;
+
+                if (
+                  !hasPullFieldChange &&
+                  !hasMetaChange &&
+                  !merge.hasConvergedChanges &&
+                  !hasBaseChange
+                ) {
+                  return {
+                    next: latest,
+                    result: {
+                      task: latestTask,
+                      record: existingRecord,
+                      merge,
+                      workingBase,
+                      hasPullFieldChange,
+                      hasMetaChange,
+                      unmappedLocalColumn,
+                    },
+                  };
                 }
-              }
 
-              const updatedTask: BoardTask = {
-                ...Struct.omit(task, ["githubContentId"]),
-                title: merge.pullTitle ?? task.title,
-                descriptionMd: merge.pullDescriptionMd ?? task.descriptionMd,
-                columnId: nextColumnId,
-                order: nextOrder,
-                labels: nextLabels,
-                assigneeLogin: nextAssignee,
-                repo: nextRepo,
-                customFields: nextTaskCustomFields,
-                links: {
-                  ...Struct.omit(task.links, ["githubIssue"]),
-                  pullRequests: nextPrLinks,
-                  ...(nextGithubIssue !== undefined ? { githubIssue: nextGithubIssue } : {}),
-                },
-                githubItemId: remoteItem.id,
-                ...(remoteItem.contentNodeId !== null
-                  ? { githubContentId: remoteItem.contentNodeId }
-                  : {}),
-                githubNodeId: remoteItem.id,
-                lastSyncedAt: nowIso,
-                remoteHash: remoteItem.contentHash,
-                updatedAt: hasPullFieldChange || hasMetaChange ? nowIso : task.updatedAt,
-                version: hasPullFieldChange || hasMetaChange ? task.version + 1 : task.version,
-              };
+                let nextCustomFields = latest.customFields;
+                const nextTaskCustomFields: Record<BoardFieldId, SyncCustomFieldValue> = {
+                  ...latestTask.customFields,
+                };
+                for (const [fieldId, val] of pullFieldEntries) {
+                  if (val === null) {
+                    delete nextTaskCustomFields[fieldId];
+                  } else {
+                    nextCustomFields = ensureOptionPresent(nextCustomFields, fieldId, val);
+                    nextTaskCustomFields[fieldId] = val;
+                  }
+                }
 
-              const updatedRecord: BoardSyncRepository.SyncItemRecord = {
-                boardId,
-                taskId: updatedTask.id,
-                githubItemId: remoteItem.id,
-                githubContentId: remoteItem.contentNodeId,
-                contentType: remoteItem.contentType,
-                issueState:
-                  content.type === "issue" || content.type === "pull_request"
-                    ? content.state
-                    : null,
-                baseSnapshot: workingBase,
-                baseHash: BoardSyncRepository.hashSyncSnapshot(workingBase),
-                remoteUpdatedAt: remoteItem.updatedAt,
-                lastSyncedAt: nowIso,
-                deletedLocally: false,
-              };
+                let nextColumnId = latestTask.columnId;
+                let nextOrder = latestTask.order;
+                let moved = false;
+                if (merge.pullStatusOptionId !== undefined) {
+                  const mappedColumn =
+                    merge.pullStatusOptionId !== null
+                      ? (latestOptionToColumn.get(merge.pullStatusOptionId) ?? latestFallback)
+                      : latestFallback;
+                  if (mappedColumn !== latestTask.columnId) {
+                    nextColumnId = mappedColumn;
+                    nextOrder = nextOrderForColumn(
+                      latest.tasks.filter((entry) => entry.id !== latestTask.id),
+                      mappedColumn,
+                    );
+                    moved = true;
+                  }
+                }
 
-              const nextDetail: BoardDetail = {
-                ...currentDetail,
-                board:
+                const updatedTask: BoardTask =
                   hasPullFieldChange || hasMetaChange
                     ? {
-                        ...currentDetail.board,
+                        ...Struct.omit(latestTask, ["githubContentId"]),
+                        title: merge.pullTitle ?? latestTask.title,
+                        descriptionMd: merge.pullDescriptionMd ?? latestTask.descriptionMd,
+                        columnId: nextColumnId,
+                        order: nextOrder,
+                        labels: nextLabels,
+                        assigneeLogin: nextAssignee,
+                        repo: nextRepo,
+                        customFields: nextTaskCustomFields,
+                        links: {
+                          ...Struct.omit(latestTask.links, ["githubIssue"]),
+                          pullRequests: nextPrLinks,
+                          ...(nextGithubIssue !== undefined
+                            ? { githubIssue: nextGithubIssue }
+                            : {}),
+                        },
+                        githubItemId: remoteItem.id,
+                        ...(remoteItem.contentNodeId !== null
+                          ? { githubContentId: remoteItem.contentNodeId }
+                          : {}),
+                        githubNodeId: remoteItem.id,
+                        lastSyncedAt: nowIso,
+                        remoteHash: remoteItem.contentHash,
                         updatedAt: nowIso,
-                        version: currentDetail.board.version + 1,
+                        version: latestTask.version + 1,
                       }
-                    : currentDetail.board,
-                customFields: nextCustomFields,
-                tasks: currentDetail.tasks.map((entry) =>
-                  entry.id === updatedTask.id ? updatedTask : entry,
-                ),
-              };
-              const activities: Array<BoardActivity> = hasPullFieldChange
-                ? [
-                    {
-                      id: BoardActivityId.make(SecureRandom.uuidV4Unsafe()),
-                      boardId,
-                      taskId: updatedTask.id,
-                      actor: SYNC_ACTOR,
-                      createdAt: nowIso,
-                      kind: moved ? "moved" : "updated",
-                    },
-                  ]
-                : [];
-              yield* persistBoardAndSyncItem({
-                previous: currentDetail,
-                next: nextDetail,
-                activities,
-                syncItem: updatedRecord,
-              });
-              currentDetail = nextDetail;
-              if (hasPullFieldChange || hasMetaChange) boardChanged = true;
-              task = updatedTask;
-              record = updatedRecord;
-              tasksById.set(updatedTask.id, updatedTask);
-              tasksByGithubId.set(remoteItem.id, updatedTask);
-              recordsByTaskId.set(updatedTask.id, updatedRecord);
-              recordsByGithubId.set(remoteItem.id, updatedRecord);
-              if (hasPullFieldChange) pulled += 1;
+                    : latestTask;
+
+                const updatedRecord: BoardSyncRepository.SyncItemRecord = {
+                  boardId,
+                  taskId: updatedTask.id,
+                  githubItemId: remoteItem.id,
+                  githubContentId: remoteItem.contentNodeId,
+                  contentType: remoteItem.contentType,
+                  issueState:
+                    content.type === "issue" || content.type === "pull_request"
+                      ? content.state
+                      : null,
+                  baseSnapshot: workingBase,
+                  baseHash: nextBaseHash,
+                  remoteUpdatedAt: remoteItem.updatedAt,
+                  lastSyncedAt: nowIso,
+                  deletedLocally: false,
+                };
+
+                const nextDetail: BoardDetail =
+                  hasPullFieldChange || hasMetaChange
+                    ? {
+                        ...latest,
+                        board: {
+                          ...latest.board,
+                          updatedAt: nowIso,
+                          version: latest.board.version + 1,
+                        },
+                        customFields: nextCustomFields,
+                        tasks: latest.tasks.map((entry) =>
+                          entry.id === updatedTask.id ? updatedTask : entry,
+                        ),
+                      }
+                    : latest;
+                const activities: Array<BoardActivity> = hasPullFieldChange
+                  ? [
+                      {
+                        id: BoardActivityId.make(SecureRandom.uuidV4Unsafe()),
+                        boardId,
+                        taskId: updatedTask.id,
+                        actor: SYNC_ACTOR,
+                        createdAt: nowIso,
+                        kind: moved ? "moved" : "updated",
+                      },
+                    ]
+                  : [];
+                return {
+                  next: nextDetail,
+                  activities,
+                  syncItem: updatedRecord,
+                  result: {
+                    task: updatedTask,
+                    record: updatedRecord,
+                    merge,
+                    workingBase,
+                    hasPullFieldChange,
+                    hasMetaChange,
+                    unmappedLocalColumn,
+                  },
+                };
+              },
+              "Failed to persist synced changes.",
+            );
+            syncDetailCache(pullOutcome.detail);
+            if (pullOutcome.result === null) {
+              skipped += 1;
+              continue;
             }
+            const { merge, workingBase, hasPullFieldChange, hasMetaChange, unmappedLocalColumn } =
+              pullOutcome.result;
+            task = pullOutcome.result.task;
+            record = pullOutcome.result.record;
+            for (const conflict of merge.conflicts) nextConflicts.push(conflict);
+            if (unmappedLocalColumn !== null && link.statusFieldId) {
+              extraUnsupported.push({
+                fieldId: link.statusFieldId,
+                fieldName: "Status",
+                kind: "single_select",
+                reason: `Local column "${unmappedLocalColumn}" is not mapped to a GitHub Status option; remote Status was preserved.`,
+              });
+            }
+            if (hasPullFieldChange || hasMetaChange) boardChanged = true;
+            if (record) {
+              recordsByTaskId.set(task.id, record);
+              recordsByGithubId.set(remoteItem.id, record);
+            }
+            if (hasPullFieldChange) pulled += 1;
 
             const pushFieldEntries = Object.entries(merge.pushCustomFields) as Array<
               [BoardFieldId, SyncCustomFieldValue]
@@ -1409,10 +1695,16 @@ const make = Effect.gen(function* () {
                   }),
                 ).pipe(Effect.result);
                 if (outcome._tag === "Success") {
+                  const updatedDraft = outcome.success;
                   if (merge.pushTitle !== undefined) workingBase.title = merge.pushTitle;
                   if (merge.pushDescriptionMd !== undefined) {
                     workingBase.descriptionMd = merge.pushDescriptionMd;
                   }
+                  latestRemoteItem = withRecomputedItemHash({
+                    ...latestRemoteItem,
+                    updatedAt: updatedDraft.updatedAt,
+                    content: updatedDraft,
+                  });
                   itemMutatedRemote = true;
                 } else {
                   yield* recordPushFailure(outcome.failure);
@@ -1429,9 +1721,25 @@ const make = Effect.gen(function* () {
                   }),
                 ).pipe(Effect.result);
                 if (outcome._tag === "Success") {
+                  const updatedIssue = outcome.success;
                   if (merge.pushTitle !== undefined) workingBase.title = merge.pushTitle;
                   if (merge.pushDescriptionMd !== undefined) {
                     workingBase.descriptionMd = merge.pushDescriptionMd;
+                  }
+                  if (latestRemoteItem.content.type === "issue") {
+                    latestRemoteItem = withRecomputedItemHash({
+                      ...latestRemoteItem,
+                      updatedAt: updatedIssue.updatedAt,
+                      content: {
+                        ...latestRemoteItem.content,
+                        title: updatedIssue.title,
+                        body: updatedIssue.body,
+                        state: updatedIssue.state,
+                        stateReason: updatedIssue.stateReason,
+                        updatedAt: updatedIssue.updatedAt,
+                        closedAt: updatedIssue.closedAt,
+                      },
+                    });
                   }
                   itemMutatedRemote = true;
                 } else {
@@ -1513,14 +1821,10 @@ const make = Effect.gen(function* () {
 
             if (itemMutatedRemote) {
               const pushedAt = formatIsoMs(yield* Clock.currentTimeMillis);
-              const updatedTask: BoardTask = {
-                ...task,
-                lastSyncedAt: pushedAt,
-                remoteHash: latestRemoteItem.contentHash,
-              };
+              const pushedTaskId = task.id;
               const updatedRecord: BoardSyncRepository.SyncItemRecord = {
                 boardId,
-                taskId: updatedTask.id,
+                taskId: pushedTaskId,
                 githubItemId: latestRemoteItem.id,
                 githubContentId: latestRemoteItem.contentNodeId,
                 contentType: latestRemoteItem.contentType,
@@ -1535,26 +1839,49 @@ const make = Effect.gen(function* () {
                 lastSyncedAt: pushedAt,
                 deletedLocally: false,
               };
-              const nextDetail: BoardDetail = {
-                ...currentDetail,
-                tasks: currentDetail.tasks.map((entry) =>
-                  entry.id === updatedTask.id ? updatedTask : entry,
-                ),
-              };
-              yield* persistBoardAndSyncItem({
-                previous: currentDetail,
-                next: nextDetail,
-                syncItem: updatedRecord,
-              });
-              currentDetail = nextDetail;
+              const pushedOutcome = yield* commitBoardChange(
+                boardId,
+                currentDetail,
+                (latest) => {
+                  const latestTask = latest.tasks.find((entry) => entry.id === pushedTaskId);
+                  if (!latestTask) {
+                    return { next: latest, syncItem: updatedRecord, result: null };
+                  }
+                  const updatedTask: BoardTask = {
+                    ...latestTask,
+                    lastSyncedAt: pushedAt,
+                    remoteHash: latestRemoteItem.contentHash,
+                  };
+                  const nextDetail: BoardDetail = {
+                    ...latest,
+                    tasks: latest.tasks.map((entry) =>
+                      entry.id === updatedTask.id ? updatedTask : entry,
+                    ),
+                  };
+                  return {
+                    next: nextDetail,
+                    syncItem: updatedRecord,
+                    result: updatedTask,
+                  };
+                },
+                "Failed to persist pushed sync metadata.",
+              );
+              syncDetailCache(pushedOutcome.detail);
               boardChanged = true;
-              tasksById.set(updatedTask.id, updatedTask);
-              tasksByGithubId.set(latestRemoteItem.id, updatedTask);
-              recordsByTaskId.set(updatedTask.id, updatedRecord);
+              recordsByTaskId.set(pushedTaskId, updatedRecord);
               recordsByGithubId.set(latestRemoteItem.id, updatedRecord);
               if (!itemFailed) pushed += 1;
             }
           }
+
+          // Prune orphaned outbound draft queue entries whose local tasks were deleted or already linked.
+          workingQueue = workingQueue.filter((entry) => {
+            if (entry.kind !== CREATE_DRAFT_QUEUE_KIND) return true;
+            const queuedTaskId = entry.payload["taskId"];
+            if (typeof queuedTaskId !== "string") return false;
+            const localTask = tasksById.get(queuedTaskId as BoardTask["id"]);
+            return localTask !== undefined && !localTask.githubItemId;
+          });
 
           if (canPush && abortedError === null) {
             const unlinkedTasks = currentDetail.tasks.filter((entry) => !entry.githubItemId);
@@ -1590,13 +1917,19 @@ const make = Effect.gen(function* () {
                   );
               }
 
-              const createOutcome = yield* callGithubWithRetry(host, () =>
-                client.addDraftIssue({
-                  projectId: link.projectId,
-                  title: localTask.title,
-                  ...(localTask.descriptionMd.length > 0 ? { body: localTask.descriptionMd } : {}),
-                }),
-              ).pipe(Effect.result);
+              // Never auto-retry non-idempotent addDraftIssue: if the mutation committed
+              // before a timeout/disconnect, the persisted queue adopts it on the next sync.
+              const createOutcome = yield* Effect.tryPromise({
+                try: () =>
+                  client.addDraftIssue({
+                    projectId: link.projectId,
+                    title: localTask.title,
+                    ...(localTask.descriptionMd.length > 0
+                      ? { body: localTask.descriptionMd }
+                      : {}),
+                  }),
+                catch: (error) => toGithubProjectsError(error, host),
+              }).pipe(Effect.result);
 
               if (createOutcome._tag === "Failure") {
                 const failNowMs = yield* Clock.currentTimeMillis;
@@ -1622,19 +1955,9 @@ const make = Effect.gen(function* () {
 
               // Persist the remote identity before pushing field values so a later
               // failure retries only the remaining field updates without duplicating the draft.
-              let linkedTask: BoardTask = {
-                ...localTask,
-                githubItemId: remoteCreated.id,
-                ...(remoteCreated.contentNodeId !== null
-                  ? { githubContentId: remoteCreated.contentNodeId }
-                  : {}),
-                githubNodeId: remoteCreated.id,
-                lastSyncedAt: createdAt,
-                remoteHash: remoteCreated.contentHash,
-              };
               let linkedRecord: BoardSyncRepository.SyncItemRecord = {
                 boardId,
-                taskId: linkedTask.id,
+                taskId: localTask.id,
                 githubItemId: remoteCreated.id,
                 githubContentId: remoteCreated.contentNodeId,
                 contentType: remoteCreated.contentType,
@@ -1645,32 +1968,58 @@ const make = Effect.gen(function* () {
                 lastSyncedAt: createdAt,
                 deletedLocally: false,
               };
-              const linkedDetail: BoardDetail = {
-                ...currentDetail,
-                tasks: currentDetail.tasks.map((entry) =>
-                  entry.id === linkedTask.id ? linkedTask : entry,
-                ),
-              };
               workingQueue = workingQueue.filter((entry) => entry.id !== queueId);
-              yield* persistBoardAndSyncItem({
-                previous: currentDetail,
-                next: linkedDetail,
-                syncItem: linkedRecord,
-              });
-              yield* syncRepo
-                .saveState({
-                  ...baseState,
-                  mode,
-                  status: "syncing",
-                  queue: workingQueue,
-                  conflicts: nextConflicts,
-                })
-                .pipe(
-                  Effect.mapError((error) =>
-                    mapRepoError(error, "Failed to clear completed draft queue entry."),
-                  ),
-                );
-              currentDetail = linkedDetail;
+              const linkedOutcome = yield* commitBoardChange(
+                boardId,
+                currentDetail,
+                (latest) => {
+                  const latestTask = latest.tasks.find((entry) => entry.id === localTask.id);
+                  if (!latestTask) {
+                    return {
+                      next: latest,
+                      syncItem: linkedRecord,
+                      syncState: {
+                        ...baseState,
+                        mode,
+                        status: "syncing",
+                        queue: workingQueue,
+                        conflicts: nextConflicts,
+                      },
+                      result: null,
+                    };
+                  }
+                  const updatedTask: BoardTask = {
+                    ...latestTask,
+                    githubItemId: remoteCreated.id,
+                    ...(remoteCreated.contentNodeId !== null
+                      ? { githubContentId: remoteCreated.contentNodeId }
+                      : {}),
+                    githubNodeId: remoteCreated.id,
+                    lastSyncedAt: createdAt,
+                    remoteHash: remoteCreated.contentHash,
+                  };
+                  return {
+                    next: {
+                      ...latest,
+                      tasks: latest.tasks.map((entry) =>
+                        entry.id === updatedTask.id ? updatedTask : entry,
+                      ),
+                    },
+                    syncItem: linkedRecord,
+                    syncState: {
+                      ...baseState,
+                      mode,
+                      status: "syncing",
+                      queue: workingQueue,
+                      conflicts: nextConflicts,
+                    },
+                    result: updatedTask,
+                  };
+                },
+                "Failed to persist created GitHub draft link.",
+              );
+              syncDetailCache(linkedOutcome.detail);
+              const linkedTask = linkedOutcome.result ?? localTask;
               boardChanged = true;
               createdRemote += 1;
 
@@ -1762,11 +2111,6 @@ const make = Effect.gen(function* () {
 
               if (followupMutated) {
                 const updatedAt = formatIsoMs(yield* Clock.currentTimeMillis);
-                linkedTask = {
-                  ...linkedTask,
-                  lastSyncedAt: updatedAt,
-                  remoteHash: remoteCreated.contentHash,
-                };
                 linkedRecord = {
                   ...linkedRecord,
                   baseSnapshot: workingBase,
@@ -1774,18 +2118,33 @@ const make = Effect.gen(function* () {
                   remoteUpdatedAt: remoteCreated.updatedAt,
                   lastSyncedAt: updatedAt,
                 };
-                const nextDetail: BoardDetail = {
-                  ...currentDetail,
-                  tasks: currentDetail.tasks.map((entry) =>
-                    entry.id === linkedTask.id ? linkedTask : entry,
-                  ),
-                };
-                yield* persistBoardAndSyncItem({
-                  previous: currentDetail,
-                  next: nextDetail,
-                  syncItem: linkedRecord,
-                });
-                currentDetail = nextDetail;
+                const followupOutcome = yield* commitBoardChange(
+                  boardId,
+                  currentDetail,
+                  (latest) => {
+                    const latestTask = latest.tasks.find((entry) => entry.id === linkedTask.id);
+                    if (!latestTask) {
+                      return { next: latest, syncItem: linkedRecord, result: null };
+                    }
+                    const updatedTask: BoardTask = {
+                      ...latestTask,
+                      lastSyncedAt: updatedAt,
+                      remoteHash: remoteCreated.contentHash,
+                    };
+                    return {
+                      next: {
+                        ...latest,
+                        tasks: latest.tasks.map((entry) =>
+                          entry.id === updatedTask.id ? updatedTask : entry,
+                        ),
+                      },
+                      syncItem: linkedRecord,
+                      result: updatedTask,
+                    };
+                  },
+                  "Failed to persist pushed draft field metadata.",
+                );
+                syncDetailCache(followupOutcome.detail);
               }
             }
           }
@@ -1915,6 +2274,15 @@ const make = Effect.gen(function* () {
             autoFibers.delete(boardId);
             return yield* Effect.interrupt;
           }
+          const boardDetail = yield* boardRepo.get(boardId).pipe(Effect.orElseSucceed(() => null));
+          if (
+            !boardDetail ||
+            !boardDetail.board.githubLink ||
+            boardDetail.board.archivedAt !== null
+          ) {
+            autoFibers.delete(boardId);
+            return yield* Effect.interrupt;
+          }
           if (meta.nextRetryAt !== null) {
             const nowMs = yield* Clock.currentTimeMillis;
             const retryMs = Date.parse(meta.nextRetryAt);
@@ -1935,6 +2303,9 @@ const make = Effect.gen(function* () {
     );
     autoFibers.set(boardId, fiber);
   });
+
+  // Recover any boards left in "syncing" state if the server crashed mid-sync.
+  yield* syncRepo.resetStaleSyncingStates().pipe(Effect.orElseSucceed(() => 0));
 
   const enabledBoards = yield* syncRepo.listAutoSyncBoards().pipe(Effect.orElseSucceed(() => []));
   for (const entry of enabledBoards) {
@@ -1966,9 +2337,20 @@ const make = Effect.gen(function* () {
         lastRunSummary: null,
       };
     }
-    const syncState = yield* syncRepo
+    const rawSyncState = yield* syncRepo
       .getState(input.boardId)
       .pipe(Effect.mapError((error) => mapRepoError(error, "Failed to load sync state.")));
+    const syncState: BoardSyncState | null =
+      rawSyncState === null
+        ? null
+        : activeSyncs.has(input.boardId)
+          ? { ...rawSyncState, status: "syncing" }
+          : rawSyncState.status === "syncing"
+            ? {
+                ...rawSyncState,
+                status: rawSyncState.conflicts.length > 0 ? "conflict" : "idle",
+              }
+            : rawSyncState;
     const meta =
       (yield* syncRepo
         .getMeta(input.boardId)
@@ -2042,20 +2424,11 @@ const make = Effect.gen(function* () {
 
         const nowMs = yield* Clock.currentTimeMillis;
         const nowIso = formatIsoMs(nowMs);
-        let nextDetail = detail;
         let nextRecord = record;
+        let updatedRemoteHash: string | undefined;
 
         if (input.resolution === "remote") {
-          const applied = applyTaskFieldLocally({
-            detail,
-            task,
-            link,
-            field: conflict.field,
-            value: conflict.remote,
-            now: nowIso,
-          });
           const nextBase = setSnapshotField(record.baseSnapshot, conflict.field, conflict.remote);
-          nextDetail = applied.detail;
           nextRecord = {
             ...record,
             baseSnapshot: nextBase,
@@ -2093,6 +2466,7 @@ const make = Effect.gen(function* () {
           }
 
           const updatedRemote = pushOutcome.success;
+          updatedRemoteHash = updatedRemote?.contentHash;
           const nextBase = setSnapshotField(record.baseSnapshot, conflict.field, conflict.local);
           nextRecord = {
             ...record,
@@ -2100,15 +2474,6 @@ const make = Effect.gen(function* () {
             baseHash: BoardSyncRepository.hashSyncSnapshot(nextBase),
             remoteUpdatedAt: updatedRemote?.updatedAt ?? record.remoteUpdatedAt,
             lastSyncedAt: nowIso,
-          };
-          const updatedTask: BoardTask = {
-            ...task,
-            lastSyncedAt: nowIso,
-            ...(updatedRemote ? { remoteHash: updatedRemote.contentHash } : {}),
-          };
-          nextDetail = {
-            ...detail,
-            tasks: detail.tasks.map((entry) => (entry.id === updatedTask.id ? updatedTask : entry)),
           };
         } else {
           // Import mode never writes to GitHub: keep the local value and advance the
@@ -2137,30 +2502,51 @@ const make = Effect.gen(function* () {
             ? { ...meta, lastErrorCode: null, lastErrorMessage: null }
             : meta;
 
-        yield* Effect.try({
-          try: () => validate(nextDetail),
-          catch: (error) => mapRepoError(error, "Resolved board state failed validation."),
-        });
-        yield* boardRepo.sql
-          .withTransaction(
-            Effect.gen(function* () {
-              if (nextDetail !== detail) {
-                yield* boardRepo.save(detail, nextDetail);
+        const resolvedOutcome = yield* commitBoardChange(
+          input.boardId,
+          detail,
+          (latest) => {
+            const latestTask = latest.tasks.find((entry) => entry.id === input.taskId);
+            const latestLink = latest.board.githubLink ?? link;
+            let nextDetail = latest;
+            if (latestTask) {
+              if (input.resolution === "remote") {
+                nextDetail = applyTaskFieldLocally({
+                  detail: latest,
+                  task: latestTask,
+                  link: latestLink,
+                  field: conflict.field,
+                  value: conflict.remote,
+                  now: nowIso,
+                }).detail;
+              } else if (state.mode === "sync") {
+                const updatedTask: BoardTask = {
+                  ...latestTask,
+                  lastSyncedAt: nowIso,
+                  ...(updatedRemoteHash !== undefined ? { remoteHash: updatedRemoteHash } : {}),
+                };
+                nextDetail = {
+                  ...latest,
+                  tasks: latest.tasks.map((entry) =>
+                    entry.id === updatedTask.id ? updatedTask : entry,
+                  ),
+                };
               }
-              yield* syncRepo.upsertItem(nextRecord);
-              yield* syncRepo.saveState(nextState);
-              yield* syncRepo.saveMeta(input.boardId, nextMeta);
-            }),
-          )
-          .pipe(
-            Effect.mapError((error) =>
-              mapRepoError(error, "Failed to persist conflict resolution."),
-            ),
-          );
+            }
+            return {
+              next: nextDetail,
+              syncItem: nextRecord,
+              syncState: nextState,
+              syncMeta: nextMeta,
+              result: undefined,
+            };
+          },
+          "Failed to persist conflict resolution.",
+        );
         yield* boardService.notifyChange();
 
         return {
-          board: nextDetail.board,
+          board: resolvedOutcome.detail.board,
           syncState: nextState,
           remainingConflicts: remainingConflicts.length,
         };
@@ -2186,15 +2572,6 @@ const make = Effect.gen(function* () {
         const nowIso = formatIsoMs(yield* Clock.currentTimeMillis);
 
         const nextSource = sourceForSyncMode(input.mode);
-        const nextDetail: BoardDetail = {
-          ...detail,
-          board: {
-            ...detail.board,
-            source: nextSource,
-            updatedAt: nowIso,
-            version: detail.board.version + 1,
-          },
-        };
         const nextState: BoardSyncState = existingState
           ? { ...existingState, mode: input.mode }
           : {
@@ -2212,17 +2589,27 @@ const make = Effect.gen(function* () {
           autoSyncIntervalMs: input.autoSyncIntervalMs ?? existingMeta.autoSyncIntervalMs,
         };
 
-        yield* boardRepo.sql
-          .withTransaction(
-            Effect.gen(function* () {
-              yield* boardRepo.save(detail, nextDetail);
-              yield* syncRepo.saveState(nextState);
-              yield* syncRepo.saveMeta(input.boardId, nextMeta);
-            }),
-          )
-          .pipe(Effect.mapError((error) => mapRepoError(error, "Failed to save sync mode.")));
+        const modeOutcome = yield* commitBoardChange(
+          input.boardId,
+          detail,
+          (latest) => ({
+            next: {
+              ...latest,
+              board: {
+                ...latest.board,
+                source: nextSource,
+                updatedAt: nowIso,
+                version: latest.board.version + 1,
+              },
+            },
+            syncState: nextState,
+            syncMeta: nextMeta,
+            result: undefined,
+          }),
+          "Failed to save sync mode.",
+        );
 
-        if (nextMeta.autoSyncEnabled) {
+        if (nextMeta.autoSyncEnabled && modeOutcome.detail.board.archivedAt === null) {
           yield* startAutoSyncFiber(input.boardId, nextMeta.autoSyncIntervalMs);
         } else {
           yield* stopAutoSyncFiber(input.boardId);
@@ -2231,7 +2618,7 @@ const make = Effect.gen(function* () {
         yield* boardService.notifyChange();
 
         return {
-          board: nextDetail.board,
+          board: modeOutcome.detail.board,
           syncState: nextState,
           autoSync: {
             enabled: nextMeta.autoSyncEnabled,
