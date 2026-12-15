@@ -13,6 +13,13 @@ import {
   PROJECT_VIEWS_PAGE_QUERY,
   PROJECT_ITEMS_PAGE_QUERY,
   RESOLVE_REPOSITORY_METADATA_QUERY,
+  UPDATE_PROJECT_ITEM_FIELD_VALUE_MUTATION,
+  CLEAR_PROJECT_ITEM_FIELD_VALUE_MUTATION,
+  ADD_PROJECT_DRAFT_ISSUE_MUTATION,
+  UPDATE_PROJECT_DRAFT_ISSUE_MUTATION,
+  ADD_PROJECT_ITEM_BY_ID_MUTATION,
+  CREATE_ISSUE_MUTATION,
+  UPDATE_ISSUE_MUTATION,
   decodeViewerProjectsResponse,
   decodeViewerOrganizationsResponse,
   decodeOrganizationProjectsResponse,
@@ -23,6 +30,16 @@ import {
   decodeProjectViewsPageResponse,
   decodeProjectItemsPageResponse,
   decodeResolveRepositoryMetadataResponse,
+  decodeUpdateItemFieldValueResponse,
+  decodeClearItemFieldValueResponse,
+  decodeAddDraftIssueResponse,
+  decodeUpdateDraftIssueResponse,
+  decodeAddItemByIdResponse,
+  decodeCreateIssueResponse,
+  decodeUpdateIssueResponse,
+  normalizeActor,
+  normalizeActors,
+  normalizeIssueSummary,
   normalizeOrganization,
   normalizeProjectField,
   normalizeProjectItem,
@@ -33,7 +50,9 @@ import {
   type WireRateLimit,
 } from "./queries.ts";
 import type {
+  GithubIssueSummary,
   GithubOrganizationSummary,
+  GithubProjectDraftIssueContent,
   GithubProjectField,
   GithubProjectItem,
   GithubProjectStructure,
@@ -93,6 +112,69 @@ export interface GithubRepositoryMetadata {
   readonly issue: { readonly id: string } | null;
 }
 
+export type GithubProjectFieldValueUpdate =
+  | { readonly kind: "single_select"; readonly optionId: string }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "number"; readonly number: number }
+  | { readonly kind: "date"; readonly date: string }
+  | { readonly kind: "iteration"; readonly iterationId: string };
+
+export interface UpdateProjectItemFieldValueInput {
+  readonly projectId: string;
+  readonly itemId: string;
+  readonly fieldId: string;
+  readonly value: GithubProjectFieldValueUpdate;
+}
+
+export interface ClearProjectItemFieldValueInput {
+  readonly projectId: string;
+  readonly itemId: string;
+  readonly fieldId: string;
+}
+
+export interface AddProjectDraftIssueInput {
+  readonly projectId: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly assigneeIds?: ReadonlyArray<string>;
+}
+
+export interface UpdateProjectDraftIssueInput {
+  readonly draftIssueId: string;
+  readonly title?: string;
+  readonly body?: string;
+  readonly assigneeIds?: ReadonlyArray<string>;
+}
+
+export interface AddProjectItemByIdInput {
+  readonly projectId: string;
+  readonly contentId: string;
+}
+
+export interface CreateGithubIssueInput {
+  readonly repositoryId: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly assigneeIds?: ReadonlyArray<string>;
+  readonly labelIds?: ReadonlyArray<string>;
+  readonly milestoneId?: string;
+}
+
+export interface UpdateGithubIssueInput {
+  readonly issueId: string;
+  readonly title?: string;
+  readonly body?: string;
+  readonly state?: "OPEN" | "CLOSED";
+  readonly stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED";
+  readonly assigneeIds?: ReadonlyArray<string>;
+  readonly labelIds?: ReadonlyArray<string>;
+  readonly milestoneId?: string | null;
+}
+
+const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MISSING_PROJECT_SCOPE_PATTERN =
+  /\b(?:insufficient[_ ]scopes?|read:project|project)\b.*\bscope\b|\bmissing\b.*\bproject\b.*\bscope\b|\bscopes?.*\bproject\b/i;
+
 type WireProjectSummary = Parameters<typeof normalizeProjectSummary>[0];
 
 function extractGraphQlErrors(record: Record<string, unknown>): unknown[] | null {
@@ -117,6 +199,25 @@ function isNotFoundGraphQlErrorEntry(entry: unknown): boolean {
   return (entry as Record<string, unknown>)["type"] === "NOT_FOUND";
 }
 
+function isInsufficientScopeGraphQlErrorEntry(entry: unknown): boolean {
+  if (typeof entry !== "object" || entry === null) return false;
+  const record = entry as Record<string, unknown>;
+  if (record["type"] === "INSUFFICIENT_SCOPES") return true;
+  return (
+    typeof record["message"] === "string" && MISSING_PROJECT_SCOPE_PATTERN.test(record["message"])
+  );
+}
+
+function isForbiddenGraphQlErrorEntry(entry: unknown): boolean {
+  if (typeof entry !== "object" || entry === null) return false;
+  const record = entry as Record<string, unknown>;
+  if (record["type"] === "FORBIDDEN") return true;
+  return (
+    typeof record["message"] === "string" &&
+    /resource not accessible|not accessible by integration|forbidden/i.test(record["message"])
+  );
+}
+
 type GithubProjectsNotFoundResource =
   | "project"
   | "organization"
@@ -129,6 +230,8 @@ function notFoundResource(operation: string): GithubProjectsNotFoundResource {
   if (/repository/i.test(operation)) return "repository";
   if (/organization/i.test(operation)) return "organization";
   if (/user/i.test(operation)) return "user";
+  if (/draft|issue/i.test(operation)) return "issue";
+  if (/item/i.test(operation)) return "item";
   return "project";
 }
 
@@ -322,6 +425,266 @@ export class GitHubProjectsClient {
       assignableUsers,
       issue,
     };
+  }
+
+  async updateItemFieldValue(input: UpdateProjectItemFieldValueInput): Promise<GithubProjectItem> {
+    const operation = "updateItemFieldValue";
+    const wireValue = this.encodeFieldValueUpdate(operation, input.value);
+    const wire = await this.executeQuery(
+      operation,
+      UPDATE_PROJECT_ITEM_FIELD_VALUE_MUTATION,
+      {
+        input: {
+          projectId: input.projectId,
+          itemId: input.itemId,
+          fieldId: input.fieldId,
+          value: wireValue,
+        },
+      },
+      decodeUpdateItemFieldValueResponse,
+    );
+    const item = wire.updateProjectV2ItemFieldValue?.projectV2Item;
+    if (item == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "item",
+        identifier: input.itemId,
+      });
+    }
+    return normalizeProjectItem(item, input.projectId);
+  }
+
+  async clearItemFieldValue(input: ClearProjectItemFieldValueInput): Promise<GithubProjectItem> {
+    const operation = "clearItemFieldValue";
+    const wire = await this.executeQuery(
+      operation,
+      CLEAR_PROJECT_ITEM_FIELD_VALUE_MUTATION,
+      {
+        input: {
+          projectId: input.projectId,
+          itemId: input.itemId,
+          fieldId: input.fieldId,
+        },
+      },
+      decodeClearItemFieldValueResponse,
+    );
+    const item = wire.clearProjectV2ItemFieldValue?.projectV2Item;
+    if (item == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "item",
+        identifier: input.itemId,
+      });
+    }
+    return normalizeProjectItem(item, input.projectId);
+  }
+
+  async addDraftIssue(input: AddProjectDraftIssueInput): Promise<GithubProjectItem> {
+    const operation = "addDraftIssue";
+    const title = input.title.trim();
+    if (title.length === 0) {
+      throw new GithubProjectsValidationError({ operation, reason: "empty-title" });
+    }
+    const payload: Record<string, unknown> = {
+      projectId: input.projectId,
+      title,
+      ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.assigneeIds === undefined ? {} : { assigneeIds: [...input.assigneeIds] }),
+    };
+    const wire = await this.executeQuery(
+      operation,
+      ADD_PROJECT_DRAFT_ISSUE_MUTATION,
+      { input: payload },
+      decodeAddDraftIssueResponse,
+    );
+    const item = wire.addProjectV2DraftIssue?.projectItem;
+    if (item == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "project",
+        identifier: input.projectId,
+      });
+    }
+    return normalizeProjectItem(item, input.projectId);
+  }
+
+  async updateDraftIssue(
+    input: UpdateProjectDraftIssueInput,
+  ): Promise<GithubProjectDraftIssueContent> {
+    const operation = "updateDraftIssue";
+    if (input.title !== undefined && input.title.trim().length === 0) {
+      throw new GithubProjectsValidationError({ operation, reason: "empty-title" });
+    }
+    const payload: Record<string, unknown> = {
+      draftIssueId: input.draftIssueId,
+      ...(input.title === undefined ? {} : { title: input.title.trim() }),
+      ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.assigneeIds === undefined ? {} : { assigneeIds: [...input.assigneeIds] }),
+    };
+    const wire = await this.executeQuery(
+      operation,
+      UPDATE_PROJECT_DRAFT_ISSUE_MUTATION,
+      { input: payload },
+      decodeUpdateDraftIssueResponse,
+    );
+    const draft = wire.updateProjectV2DraftIssue?.draftIssue;
+    if (draft == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "issue",
+        identifier: input.draftIssueId,
+      });
+    }
+    return {
+      type: "draft_issue",
+      nodeId: draft.id,
+      title: draft.title,
+      body: draft.body ?? "",
+      creator: normalizeActor(draft.creator),
+      assignees: normalizeActors(draft.assignees?.nodes),
+      createdAt: draft.createdAt,
+      updatedAt: draft.updatedAt,
+    };
+  }
+
+  async addItemById(input: AddProjectItemByIdInput): Promise<GithubProjectItem> {
+    const operation = "addItemById";
+    const wire = await this.executeQuery(
+      operation,
+      ADD_PROJECT_ITEM_BY_ID_MUTATION,
+      {
+        input: {
+          projectId: input.projectId,
+          contentId: input.contentId,
+        },
+      },
+      decodeAddItemByIdResponse,
+    );
+    const item = wire.addProjectV2ItemById?.item;
+    if (item == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "item",
+        identifier: input.contentId,
+      });
+    }
+    return normalizeProjectItem(item, input.projectId);
+  }
+
+  async createIssue(input: CreateGithubIssueInput): Promise<GithubIssueSummary> {
+    const operation = "createIssue";
+    const title = input.title.trim();
+    if (title.length === 0) {
+      throw new GithubProjectsValidationError({ operation, reason: "empty-title" });
+    }
+    const payload: Record<string, unknown> = {
+      repositoryId: input.repositoryId,
+      title,
+      ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.assigneeIds === undefined ? {} : { assigneeIds: [...input.assigneeIds] }),
+      ...(input.labelIds === undefined ? {} : { labelIds: [...input.labelIds] }),
+      ...(input.milestoneId === undefined ? {} : { milestoneId: input.milestoneId }),
+    };
+    const wire = await this.executeQuery(
+      operation,
+      CREATE_ISSUE_MUTATION,
+      { input: payload },
+      decodeCreateIssueResponse,
+    );
+    const issue = wire.createIssue?.issue;
+    if (issue == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "repository",
+        identifier: input.repositoryId,
+      });
+    }
+    return normalizeIssueSummary(issue);
+  }
+
+  async updateIssue(input: UpdateGithubIssueInput): Promise<GithubIssueSummary> {
+    const operation = "updateIssue";
+    if (input.title !== undefined && input.title.trim().length === 0) {
+      throw new GithubProjectsValidationError({ operation, reason: "empty-title" });
+    }
+    const payload: Record<string, unknown> = {
+      id: input.issueId,
+      ...(input.title === undefined ? {} : { title: input.title.trim() }),
+      ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.state === undefined ? {} : { state: input.state }),
+      ...(input.stateReason === undefined ? {} : { stateReason: input.stateReason }),
+      ...(input.assigneeIds === undefined ? {} : { assigneeIds: [...input.assigneeIds] }),
+      ...(input.labelIds === undefined ? {} : { labelIds: [...input.labelIds] }),
+      ...(input.milestoneId === undefined ? {} : { milestoneId: input.milestoneId }),
+    };
+    const wire = await this.executeQuery(
+      operation,
+      UPDATE_ISSUE_MUTATION,
+      { input: payload },
+      decodeUpdateIssueResponse,
+    );
+    const issue = wire.updateIssue?.issue;
+    if (issue == null) {
+      throw new GithubProjectsNotFoundError({
+        host: this.#host,
+        operation,
+        resource: "issue",
+        identifier: input.issueId,
+      });
+    }
+    return normalizeIssueSummary(issue);
+  }
+
+  private encodeFieldValueUpdate(
+    operation: string,
+    value: GithubProjectFieldValueUpdate,
+  ): Record<string, unknown> {
+    switch (value.kind) {
+      case "single_select":
+        if (value.optionId.trim().length === 0) {
+          throw new GithubProjectsValidationError({
+            operation,
+            reason: "invalid-field-value",
+            target: "single_select",
+          });
+        }
+        return { singleSelectOptionId: value.optionId };
+      case "text":
+        return { text: value.text };
+      case "number":
+        if (!Number.isFinite(value.number)) {
+          throw new GithubProjectsValidationError({
+            operation,
+            reason: "invalid-field-value",
+            target: "number",
+          });
+        }
+        return { number: value.number };
+      case "date":
+        if (!DATE_ONLY_PATTERN.test(value.date)) {
+          throw new GithubProjectsValidationError({
+            operation,
+            reason: "invalid-field-value",
+            target: "date",
+          });
+        }
+        return { date: value.date };
+      case "iteration":
+        if (value.iterationId.trim().length === 0) {
+          throw new GithubProjectsValidationError({
+            operation,
+            reason: "invalid-field-value",
+            target: "iteration",
+          });
+        }
+        return { iterationId: value.iterationId };
+    }
   }
 
   private requireProjectId(
@@ -632,7 +995,17 @@ export class GitHubProjectsClient {
   private rateLimitError(operation: string, status: number, body: unknown): never {
     const record =
       typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-    const rateWire = normalizeRateLimit((record["rateLimit"] ?? null) as WireRateLimit | null);
+    const dataRecord =
+      typeof record["data"] === "object" && record["data"] !== null
+        ? (record["data"] as Record<string, unknown>)
+        : undefined;
+    const rawRateLimit = record["rateLimit"] ?? dataRecord?.["rateLimit"] ?? null;
+    const rateWire = normalizeRateLimit(rawRateLimit as WireRateLimit | null);
+    const explicitRetryAtMs =
+      typeof record["retryAtMs"] === "number" && Number.isFinite(record["retryAtMs"])
+        ? record["retryAtMs"]
+        : undefined;
+    const retryAtMs = explicitRetryAtMs ?? rateWire?.resetAtMs;
     throw new GithubProjectsRateLimitError({
       host: this.#host,
       operation,
@@ -643,8 +1016,8 @@ export class GitHubProjectsClient {
             remaining: rateWire.remaining,
             limit: rateWire.limit,
             resetAt: rateWire.resetAt,
-            retryAtMs: rateWire.resetAtMs,
           }),
+      ...(retryAtMs === undefined ? {} : { retryAtMs }),
     });
   }
 
@@ -656,6 +1029,20 @@ export class GitHubProjectsClient {
   ): never {
     if (errors.some(isRateLimitGraphQlErrorEntry)) {
       throw this.rateLimitError(operation, status, record);
+    }
+    if (errors.some(isInsufficientScopeGraphQlErrorEntry)) {
+      throw new GithubProjectsAuthError({
+        host: this.#host,
+        operation,
+        reason: "insufficient-scope",
+      });
+    }
+    if (errors.some(isForbiddenGraphQlErrorEntry)) {
+      throw new GithubProjectsAuthError({
+        host: this.#host,
+        operation,
+        reason: "forbidden",
+      });
     }
     if (errors.every(isNotFoundGraphQlErrorEntry)) {
       throw new GithubProjectsNotFoundError({
