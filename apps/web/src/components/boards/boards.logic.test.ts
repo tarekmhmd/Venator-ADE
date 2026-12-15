@@ -13,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_BOARD_FILTER,
   buildReadinessMap,
+  canRetryTaskExecution,
   columnWipStatus,
   computeAdjacentColumnTarget,
   computeAdjacentTaskTarget,
@@ -21,12 +22,19 @@ import {
   computeTaskDropTarget,
   defaultBoardViewState,
   filterTasks,
+  formatConflictValue,
   formatEstimateMinutes,
+  formatShortCommitSha,
   groupTasks,
+  isTaskExecutionActive,
+  isTaskInDoneColumn,
+  parseConflictFieldKey,
   prefsToViewState,
+  selectReadyRunnableTasks,
   sortBoardsForSwitcher,
   sortColumnsByOrder,
   sortTasks,
+  syncModeForBoardSource,
   viewStateToPrefs,
   wouldCreateDependencyCycle,
 } from "./boards.logic";
@@ -313,5 +321,88 @@ describe("boards.logic", () => {
     expect(formatEstimateMinutes(60)).toBe("1h");
     expect(formatEstimateMinutes(25)).toBe("25m");
     expect(formatEstimateMinutes(null)).toBe("");
+  });
+
+  it("identifies runnable ready tasks, execution states, and commit shas", () => {
+    const board = makeBoard({ id: BOARD_ID, name: "Exec Board", columns });
+    const doneTask = makeTask({
+      id: BoardTaskId.make("00000000-0000-4000-8000-000000000104"),
+      title: "Already done",
+      columnId: COL_DONE,
+      order: "4",
+    });
+    const runningTask = makeTask({
+      id: BoardTaskId.make("00000000-0000-4000-8000-000000000105"),
+      title: "Currently running",
+      columnId: COL_PROGRESS,
+      order: "5",
+      executionState: "running",
+    });
+    const readiness = buildReadinessMap([
+      { taskId: TASK_1, ready: true, unresolved: [] },
+      { taskId: TASK_2, ready: false, unresolved: [TASK_1] },
+      { taskId: TASK_3, ready: false, unresolved: [TASK_2] },
+      { taskId: doneTask.id, ready: true, unresolved: [] },
+      { taskId: runningTask.id, ready: true, unresolved: [] },
+    ]);
+
+    expect(
+      selectReadyRunnableTasks(board, [...tasks, doneTask, runningTask], readiness).map(
+        (t) => t.id,
+      ),
+    ).toEqual([TASK_1]);
+
+    expect(isTaskExecutionActive("running")).toBe(true);
+    expect(isTaskExecutionActive("waiting-approval")).toBe(true);
+    expect(isTaskExecutionActive("awaiting-review")).toBe(false);
+    expect(canRetryTaskExecution("failed")).toBe(true);
+    expect(canRetryTaskExecution("cancelled")).toBe(true);
+    expect(canRetryTaskExecution("awaiting-review")).toBe(true);
+    expect(canRetryTaskExecution("running")).toBe(false);
+    expect(isTaskInDoneColumn(board, doneTask)).toBe(true);
+    expect(isTaskInDoneColumn(board, tasks[0]!)).toBe(false);
+    expect(formatShortCommitSha("abcdef1234567890")).toBe("abcdef12");
+  });
+
+  it("parses and formats GitHub sync conflict fields and status values", () => {
+    const board = makeBoard({
+      id: BOARD_ID,
+      name: "Synced Board",
+      source: "github-sync",
+      columns,
+      githubLink: {
+        accountId: "github.com",
+        owner: "acme",
+        projectId: "PVT_1",
+        number: PositiveInt.make(4),
+        url: "https://github.com/orgs/acme/projects/4",
+        columnOptionMap: {
+          [COL_TODO]: "opt_todo",
+          [COL_PROGRESS]: "opt_prog",
+        },
+      },
+    });
+    const customFields = [
+      { id: FIELD_TEAM, boardId: BOARD_ID, name: "Team", type: "text" as const, options: [] },
+    ];
+
+    expect(syncModeForBoardSource("github-sync")).toBe("sync");
+    expect(syncModeForBoardSource("github-readonly")).toBe("readonly");
+    expect(syncModeForBoardSource("github-import")).toBe("import");
+
+    expect(parseConflictFieldKey("title", customFields)).toEqual({ kind: "title" });
+    expect(parseConflictFieldKey("descriptionMd", customFields)).toEqual({
+      kind: "descriptionMd",
+    });
+    expect(parseConflictFieldKey("status", customFields)).toEqual({ kind: "status" });
+    expect(parseConflictFieldKey(`customField:${FIELD_TEAM}`, customFields)).toEqual({
+      kind: "customField",
+      customFieldName: "Team",
+    });
+
+    expect(formatConflictValue("status", "opt_prog", board)).toBe("In Progress");
+    expect(formatConflictValue("title", "New title", board)).toBe("New title");
+    expect(formatConflictValue("title", "", board)).toBeNull();
+    expect(formatConflictValue("descriptionMd", null, board)).toBeNull();
   });
 });
