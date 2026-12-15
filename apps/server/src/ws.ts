@@ -162,6 +162,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
+import * as BoardExecutionService from "./vanator/boards/BoardExecutionService.ts";
 import * as BoardService from "./vanator/boards/BoardService.ts";
 import * as GithubProjectsImportService from "./vanator/boards/GithubProjectsImportService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -2075,6 +2076,7 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const boards = (yield* BoardService.BoardService).forSession(currentSession);
+      const boardRuns = yield* BoardExecutionService.BoardExecutionService;
       const githubProjects =
         (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(currentSession);
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
@@ -3242,6 +3244,9 @@ export const layerWsRpc = (
         [WS_METHODS.boardsGithubDiscover]: (input) => githubProjects.discover(input),
         [WS_METHODS.boardsGithubPreview]: (input) => githubProjects.preview(input),
         [WS_METHODS.boardsGithubImport]: (input) => githubProjects.importProject(input),
+        [WS_METHODS.boardsRunTask]: (input) => boardRuns.runTask(currentSession.subject, input),
+        [WS_METHODS.boardsRunReady]: (input) => boardRuns.runReady(currentSession.subject, input),
+        [WS_METHODS.boardsRunCancel]: (input) => boardRuns.cancelRun(currentSession.subject, input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
