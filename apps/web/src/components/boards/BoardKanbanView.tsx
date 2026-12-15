@@ -18,7 +18,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Board, BoardColumn, BoardColumnId, BoardTask, BoardTaskId } from "@t3tools/contracts";
+import type {
+  Board,
+  BoardColumn,
+  BoardColumnId,
+  BoardTask,
+  BoardTaskId,
+  EnvironmentId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -36,7 +44,10 @@ import {
   GripVerticalIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
+  RotateCcwIcon,
+  SquareIcon,
   Trash2Icon,
   UserIcon,
 } from "lucide-react";
@@ -63,12 +74,15 @@ import {
   useBoardColumnRoleLabel,
 } from "./BoardPresenters";
 import {
+  canRetryTaskExecution,
   columnWipStatus,
   computeAdjacentColumnTarget,
   computeAdjacentTaskTarget,
   computeColumnDropTarget,
   computeTaskDropTarget,
   formatEstimateMinutes,
+  isTaskExecutionActive,
+  isTaskInDoneColumn,
   sortColumnsByOrder,
   subtasksForTask,
   type BoardReadinessEntry,
@@ -79,6 +93,7 @@ const COL_DROP_PREFIX = "col-drop:";
 const TASK_PREFIX = "task:";
 
 export interface BoardKanbanViewProps {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly allTasks: ReadonlyArray<BoardTask>;
   readonly visibleTasks: ReadonlyArray<BoardTask>;
@@ -86,6 +101,8 @@ export interface BoardKanbanViewProps {
   readonly selectedTaskId: BoardTaskId | null;
   readonly selectedTaskIds: ReadonlySet<BoardTaskId>;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancellingTaskId: BoardTaskId | null;
   readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onToggleTaskSelected: (taskId: BoardTaskId) => void;
   readonly onQuickCreateTask: (columnId: BoardColumnId, title: string) => Promise<boolean>;
@@ -96,6 +113,9 @@ export interface BoardKanbanViewProps {
   ) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
   readonly onReorderColumn: (
     columnId: BoardColumnId,
     beforeColumnId: BoardColumnId | undefined,
@@ -107,6 +127,7 @@ export interface BoardKanbanViewProps {
 }
 
 function TaskCardBody({
+  environmentId,
   board,
   task,
   allTasks,
@@ -114,14 +135,20 @@ function TaskCardBody({
   selected,
   checked,
   readOnly,
+  canRun,
+  cancelling,
   columns,
   onSelect,
   onToggleChecked,
   onMoveTask,
   onDuplicateTask,
   onDeleteTask,
+  onOpenThread,
+  onRunTask,
+  onCancelRun,
   dragHandle,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly task: BoardTask;
   readonly allTasks: ReadonlyArray<BoardTask>;
@@ -129,6 +156,8 @@ function TaskCardBody({
   readonly selected: boolean;
   readonly checked: boolean;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancelling: boolean;
   readonly columns: ReadonlyArray<BoardColumn>;
   readonly onSelect: () => void;
   readonly onToggleChecked: () => void;
@@ -139,6 +168,9 @@ function TaskCardBody({
   ) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
   readonly dragHandle?: React.ReactNode;
 }) {
   const gt = useGT();
@@ -148,6 +180,10 @@ function TaskCardBody({
   const estimateLabel = formatEstimateMinutes(task.estimateMinutes);
   const upTarget = computeAdjacentTaskTarget(allTasks, task.id, "up");
   const downTarget = computeAdjacentTaskTarget(allTasks, task.id, "down");
+  const isActiveRun = isTaskExecutionActive(task.executionState);
+  const isRetryable = canRetryTaskExecution(task.executionState);
+  const isDone = isTaskInDoneColumn(board, task);
+  const canOperateRun = canRun && board.archivedAt === null;
 
   return (
     <div
@@ -195,6 +231,23 @@ function TaskCardBody({
                   <T>Open details</T>
                 </span>
               </MenuItem>
+              {canOperateRun && isActiveRun ? (
+                <MenuItem disabled={cancelling} onClick={() => onCancelRun(task)}>
+                  <SquareIcon className="size-3.5" />
+                  <span>
+                    <T>Cancel run</T>
+                  </span>
+                </MenuItem>
+              ) : canOperateRun && !isDone ? (
+                <MenuItem onClick={() => onRunTask(task)}>
+                  {isRetryable ? (
+                    <RotateCcwIcon className="size-3.5" />
+                  ) : (
+                    <PlayIcon className="size-3.5" />
+                  )}
+                  <span>{isRetryable ? <T>Retry run</T> : <T>Run agent</T>}</span>
+                </MenuItem>
+              ) : null}
               <MenuItem
                 disabled={upTarget === null}
                 onClick={() => {
@@ -282,7 +335,17 @@ function TaskCardBody({
         </div>
       ) : null}
 
-      <BoardTaskCardExecutionSlot board={board} task={task} readOnly={readOnly} />
+      <BoardTaskCardExecutionSlot
+        board={board}
+        task={task}
+        readOnly={readOnly}
+        environmentId={environmentId}
+        canRun={canRun}
+        cancelling={cancelling}
+        onOpenThread={onOpenThread}
+        onRunTask={onRunTask}
+        onCancelRun={onCancelRun}
+      />
 
       {task.assigneeLogin ||
       task.dueDate ||
@@ -329,6 +392,7 @@ function TaskCardBody({
 }
 
 function SortableTaskCard(props: {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly task: BoardTask;
   readonly allTasks: ReadonlyArray<BoardTask>;
@@ -336,6 +400,8 @@ function SortableTaskCard(props: {
   readonly selected: boolean;
   readonly checked: boolean;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancelling: boolean;
   readonly columns: ReadonlyArray<BoardColumn>;
   readonly onSelect: () => void;
   readonly onToggleChecked: () => void;
@@ -346,6 +412,9 @@ function SortableTaskCard(props: {
   ) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
 }) {
   const gt = useGT();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -381,6 +450,7 @@ function SortableTaskCard(props: {
 }
 
 function SortableKanbanColumn({
+  environmentId,
   board,
   column,
   columns,
@@ -390,17 +460,23 @@ function SortableKanbanColumn({
   selectedTaskId,
   selectedTaskIds,
   readOnly,
+  canRun,
+  cancellingTaskId,
   onSelectTask,
   onToggleTaskSelected,
   onQuickCreateTask,
   onMoveTask,
   onDuplicateTask,
   onDeleteTask,
+  onOpenThread,
+  onRunTask,
+  onCancelRun,
   onReorderColumn,
   onToggleColumnCollapse,
   onEditColumn,
   onDeleteColumn,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly column: BoardColumn;
   readonly columns: ReadonlyArray<BoardColumn>;
@@ -410,6 +486,8 @@ function SortableKanbanColumn({
   readonly selectedTaskId: BoardTaskId | null;
   readonly selectedTaskIds: ReadonlySet<BoardTaskId>;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancellingTaskId: BoardTaskId | null;
   readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onToggleTaskSelected: (taskId: BoardTaskId) => void;
   readonly onQuickCreateTask: (columnId: BoardColumnId, title: string) => Promise<boolean>;
@@ -420,6 +498,9 @@ function SortableKanbanColumn({
   ) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
   readonly onReorderColumn: (
     columnId: BoardColumnId,
     beforeColumnId: BoardColumnId | undefined,
@@ -630,6 +711,7 @@ function SortableKanbanColumn({
           {tasks.map((task) => (
             <SortableTaskCard
               key={task.id}
+              environmentId={environmentId}
               board={board}
               task={task}
               allTasks={allTasks}
@@ -637,12 +719,17 @@ function SortableKanbanColumn({
               selected={selectedTaskId === task.id}
               checked={selectedTaskIds.has(task.id)}
               readOnly={readOnly}
+              canRun={canRun}
+              cancelling={cancellingTaskId === task.id}
               columns={columns}
               onSelect={() => onSelectTask(task.id)}
               onToggleChecked={() => onToggleTaskSelected(task.id)}
               onMoveTask={onMoveTask}
               onDuplicateTask={onDuplicateTask}
               onDeleteTask={onDeleteTask}
+              onOpenThread={onOpenThread}
+              onRunTask={onRunTask}
+              onCancelRun={onCancelRun}
             />
           ))}
         </SortableContext>
@@ -709,6 +796,7 @@ function SortableKanbanColumn({
 }
 
 export function BoardKanbanView({
+  environmentId,
   board,
   allTasks,
   visibleTasks,
@@ -716,12 +804,17 @@ export function BoardKanbanView({
   selectedTaskId,
   selectedTaskIds,
   readOnly,
+  canRun,
+  cancellingTaskId,
   onSelectTask,
   onToggleTaskSelected,
   onQuickCreateTask,
   onMoveTask,
   onDuplicateTask,
   onDeleteTask,
+  onOpenThread,
+  onRunTask,
+  onCancelRun,
   onReorderColumn,
   onToggleColumnCollapse,
   onEditColumn,
@@ -817,6 +910,7 @@ export function BoardKanbanView({
             return (
               <SortableKanbanColumn
                 key={column.id}
+                environmentId={environmentId}
                 board={board}
                 column={column}
                 columns={orderedColumns}
@@ -826,12 +920,17 @@ export function BoardKanbanView({
                 selectedTaskId={selectedTaskId}
                 selectedTaskIds={selectedTaskIds}
                 readOnly={readOnly}
+                canRun={canRun}
+                cancellingTaskId={cancellingTaskId}
                 onSelectTask={onSelectTask}
                 onToggleTaskSelected={onToggleTaskSelected}
                 onQuickCreateTask={onQuickCreateTask}
                 onMoveTask={onMoveTask}
                 onDuplicateTask={onDuplicateTask}
                 onDeleteTask={onDeleteTask}
+                onOpenThread={onOpenThread}
+                onRunTask={onRunTask}
+                onCancelRun={onCancelRun}
                 onReorderColumn={onReorderColumn}
                 onToggleColumnCollapse={onToggleColumnCollapse}
                 onEditColumn={onEditColumn}
