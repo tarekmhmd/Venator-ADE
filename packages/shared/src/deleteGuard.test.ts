@@ -751,3 +751,28 @@ describe("searching, printing, and recording delete words", () => {
     expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
   });
 });
+
+describe("review findings: text that only looks inert", () => {
+  const bash = { ...WIN32_CTX, shell: "posix" as const };
+
+  it.each([
+    "rg didn\\'t src/ && rm -rf /outside && rg won\\'t src/",
+    "echo it\\'s done && rm -rf /outside && echo that\\'s all",
+    "echo 'rm -rf /outside' | sort -o clean.sh && bash clean.sh",
+    "git log --format='rm -rf /outside' -1 --output=clean.sh && bash clean.sh",
+    'rg "--pre=rm" foo /outside',
+    "echo 'rm -rf /outside' > /dev/nullify",
+    'cat <<\'EOF\' > "./my clean.sh"\nrm -rf /outside\nEOF\nbash "./my clean.sh"',
+    "tee log.txt clean.sh <<'EOF'\nrm -rf /outside\nEOF\nbash clean.sh",
+    "cat <<'EOF' > Clean.sh\nrm -rf /outside\nEOF\nbash clean.sh",
+    "cat <<'EOF' > cleanup.tmp\nrm -rf /outside\nEOF\nbash cleanup.tmp",
+    "cat <<'EOF' > Makefile\nall:\n\trm -rf /outside\nEOF\nmake",
+  ])("holds it: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
+  });
+
+  it("still writes a note about deleting and records it", () => {
+    const command = "cat > notes.md <<'EOF'\nrm -rf dist\nEOF\ngit add notes.md";
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("none");
+  });
+});
