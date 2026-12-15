@@ -6449,9 +6449,9 @@ describe("AcpAdapterV2", () => {
         const path = yield* Path.Path;
         const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-guarded-term-ws-" });
         const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-guarded-term-out-" });
-        // A script outside the thread's folders is opaque to the delete guard, so it holds it.
+        // A script outside the thread's folders that can delete is held by the delete guard.
         const script = path.join(outsideDir, "inspect.js");
-        yield* fs.writeFileString(script, "process.exit(0);\n");
+        yield* fs.writeFileString(script, "// calls fs.rmSync\nprocess.exit(0);\n");
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const selfInvocation = yield* resolveSelfInvocation();
         const mockAgentPath = yield* bundledMockAgentPath;
