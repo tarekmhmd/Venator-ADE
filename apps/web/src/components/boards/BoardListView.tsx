@@ -5,6 +5,8 @@ import type {
   BoardPriority,
   BoardTask,
   BoardTaskId,
+  EnvironmentId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
@@ -20,7 +22,10 @@ import {
   GitForkIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
+  RotateCcwIcon,
+  SquareIcon,
   Trash2Icon,
   UserIcon,
 } from "lucide-react";
@@ -38,9 +43,12 @@ import {
   useBoardPriorityLabel,
 } from "./BoardPresenters";
 import {
+  canRetryTaskExecution,
   computeAdjacentTaskTarget,
   formatEstimateMinutes,
   groupTasks,
+  isTaskExecutionActive,
+  isTaskInDoneColumn,
   sortColumnsByOrder,
   subtasksForTask,
   type BoardGroupBy,
@@ -48,6 +56,7 @@ import {
 } from "./boards.logic";
 
 export interface BoardListViewProps {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly allTasks: ReadonlyArray<BoardTask>;
   readonly visibleTasks: ReadonlyArray<BoardTask>;
@@ -56,6 +65,8 @@ export interface BoardListViewProps {
   readonly selectedTaskId: BoardTaskId | null;
   readonly selectedTaskIds: ReadonlySet<BoardTaskId>;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancellingTaskId: BoardTaskId | null;
   readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onToggleTaskSelected: (taskId: BoardTaskId) => void;
   readonly onMoveTask: (
@@ -65,10 +76,14 @@ export interface BoardListViewProps {
   ) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
   readonly onOpenCreateTask: (columnId?: BoardColumnId) => void;
 }
 
 export function BoardListView({
+  environmentId,
   board,
   allTasks,
   visibleTasks,
@@ -77,11 +92,16 @@ export function BoardListView({
   selectedTaskId,
   selectedTaskIds,
   readOnly,
+  canRun,
+  cancellingTaskId,
   onSelectTask,
   onToggleTaskSelected,
   onMoveTask,
   onDuplicateTask,
   onDeleteTask,
+  onOpenThread,
+  onRunTask,
+  onCancelRun,
   onOpenCreateTask,
 }: BoardListViewProps) {
   const gt = useGT();
@@ -239,6 +259,12 @@ export function BoardListView({
                               board={board}
                               task={task}
                               readOnly={readOnly}
+                              environmentId={environmentId}
+                              canRun={canRun}
+                              cancelling={cancellingTaskId === task.id}
+                              onOpenThread={onOpenThread}
+                              onRunTask={onRunTask}
+                              onCancelRun={onCancelRun}
                             />
                             {task.labels.slice(0, 2).map((label) => (
                               <Badge key={label} size="sm" variant="outline">
@@ -299,6 +325,36 @@ export function BoardListView({
                                     <T>Open details</T>
                                   </span>
                                 </MenuItem>
+                                {canRun &&
+                                board.archivedAt === null &&
+                                isTaskExecutionActive(task.executionState) ? (
+                                  <MenuItem
+                                    disabled={cancellingTaskId === task.id}
+                                    onClick={() => onCancelRun(task)}
+                                  >
+                                    <SquareIcon className="size-3.5" />
+                                    <span>
+                                      <T>Cancel run</T>
+                                    </span>
+                                  </MenuItem>
+                                ) : canRun &&
+                                  board.archivedAt === null &&
+                                  !isTaskInDoneColumn(board, task) ? (
+                                  <MenuItem onClick={() => onRunTask(task)}>
+                                    {canRetryTaskExecution(task.executionState) ? (
+                                      <RotateCcwIcon className="size-3.5" />
+                                    ) : (
+                                      <PlayIcon className="size-3.5" />
+                                    )}
+                                    <span>
+                                      {canRetryTaskExecution(task.executionState) ? (
+                                        <T>Retry run</T>
+                                      ) : (
+                                        <T>Run agent</T>
+                                      )}
+                                    </span>
+                                  </MenuItem>
+                                ) : null}
                                 <MenuItem
                                   disabled={upTarget === null}
                                   onClick={() => {
