@@ -102,13 +102,26 @@ export const BoardCustomField = Schema.Struct({
   options: Schema.Array(Name),
 });
 export type BoardCustomField = typeof BoardCustomField.Type;
+export const BoardGithubFieldMapping = Schema.Struct({
+  githubFieldId: Name,
+  kind: Schema.Literals(["text", "number", "date", "single_select", "iteration"]),
+  optionIdsByName: Schema.optionalKey(Schema.Record(Schema.String, Name)),
+});
+export type BoardGithubFieldMapping = typeof BoardGithubFieldMapping.Type;
+
 export const BoardGithubLink = Schema.Struct({
   accountId: Name,
   owner: Name,
   projectId: Name,
   number: PositiveInt,
   url: Schema.String,
+  host: Schema.optionalKey(Name),
+  statusFieldId: Schema.optionalKey(Schema.NullOr(Name)),
+  columnOptionMap: Schema.optionalKey(Schema.Record(BoardColumnId, Name)),
+  fieldMap: Schema.optionalKey(Schema.Record(BoardFieldId, BoardGithubFieldMapping)),
+  includeArchivedItems: Schema.optionalKey(Schema.Boolean),
 });
+export type BoardGithubLink = typeof BoardGithubLink.Type;
 export const BoardExecutionMapping = Schema.Struct({
   idle: Schema.optionalKey(Schema.NullOr(BoardColumnId)),
   queued: Schema.optionalKey(Schema.NullOr(BoardColumnId)),
@@ -576,7 +589,7 @@ export const GithubProjectsImportInput = Schema.Struct({
   boardName: Schema.optionalKey(Name),
   scope: Schema.optionalKey(BoardScope),
   projectIdRef: Schema.optionalKey(ProjectId),
-  source: Schema.optionalKey(Schema.Literals(["github-import", "github-readonly"])),
+  source: Schema.optionalKey(Schema.Literals(["github-import", "github-readonly", "github-sync"])),
   statusFieldId: Schema.optionalKey(TrimmedNonEmptyString),
   includeArchivedItems: Schema.optionalKey(Schema.Boolean),
 });
@@ -596,6 +609,8 @@ export class GithubProjectsRpcError extends Schema.TaggedError<GithubProjectsRpc
     code: Schema.Literals([
       "unauthenticated",
       "forbidden",
+      "insufficient-scope",
+      "already-linked",
       "not-found",
       "rate-limited",
       "validation",
@@ -603,5 +618,7 @@ export class GithubProjectsRpcError extends Schema.TaggedError<GithubProjectsRpc
       "board-error",
     ]),
     message: Schema.String,
+    existingBoardId: Schema.optionalKey(BoardId),
+    existingBoardName: Schema.optionalKey(Schema.String),
   },
 ) {}
