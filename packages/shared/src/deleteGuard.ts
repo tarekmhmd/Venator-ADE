@@ -1675,11 +1675,62 @@ const DATA_CONSUMER_RE = /(?:^|[;&{(])[ \t]*(?:cat|tee)(?=[ \t<>]|$)[^;&{()]*$/;
 // A pipe or substitution on the opener line can hand the body to something that runs it.
 const BODY_MAY_RUN_RE = /[|`]|\$\(|[<>]\(/;
 
+// Commands that only search for, print, or record their arguments, and readers their output may
+// safely be piped into.
+const DATA_ONLY_STEP_RE =
+  /^(?:grep|egrep|fgrep|rg|echo|printf|git[ \t]+(?:log|grep|commit))(?=\s|$)/;
+const POWERSHELL_DATA_ONLY_STEP_RE = /^(?:select-string|write-output|write-host)(?=\s|$)/i;
+const DATA_SINK_STEP_RE =
+  /^(?:head|tail|wc|sort|uniq|cat|grep|select-object|select-string)(?=\s|$)/i;
+// Arguments that make one of the commands above run or store something after all.
+const DATA_STEP_ESCAPE_RE =
+  /\s(?:--pre(?:-glob)?|--open-files-in-pager|-[A-Za-z]*O|-v)(?=[\s=]|$|\S)/;
+const HARMLESS_REDIRECT_RE = /2>&1|[12]?>\s*(?:\/dev\/null|\$null)/g;
+
+/** True when the step cannot redirect, substitute, group, or chain: its text stays text. */
+function isInertStepText(raw: string, powerShell: boolean): boolean {
+  if (raw.includes("$(") || raw.includes("`")) return false;
+  const quoted = powerShell ? /'[^']*'|"[^"]*"/g : /'[^']*'|"(?:\\.|[^"\\])*"/g;
+  const outside = raw.replace(quoted, " ").replace(HARMLESS_REDIRECT_RE, " ");
+  return !/['"<>(){};&|\n]/.test(outside);
+}
+
+function isDataOnlyStep(
+  steps: ReadonlyArray<CommandStep>,
+  index: number,
+  powerShell: boolean,
+): boolean {
+  const raw = steps[index]!.raw.trim();
+  const named =
+    DATA_ONLY_STEP_RE.test(raw) || (powerShell && POWERSHELL_DATA_ONLY_STEP_RE.test(raw));
+  if (!named || !isInertStepText(raw, powerShell)) return false;
+  if (/^(?:rg|git|printf)\b/.test(raw) && DATA_STEP_ESCAPE_RE.test(raw)) return false;
+  for (let next = index + 1; steps[next]?.receivedPipe; next += 1) {
+    const sink = steps[next]!.raw.trim();
+    if (!DATA_SINK_STEP_RE.test(sink) || !isInertStepText(sink, powerShell)) return false;
+  }
+  return true;
+}
+
+/** True when a file the heredoc writes is named again, so the same command may go on to run it. */
+function heredocTargetReused(openerLine: string, rest: string): boolean {
+  const targets = [
+    ...openerLine.matchAll(/>>?[ \t]*(['"]?)([^\s'"<>;&|]+)\1/g),
+    ...openerLine.matchAll(/\btee[ \t]+(?:-\S+[ \t]+)*(['"]?)([^\s'"<>;&|-][^\s'"<>;&|]*)\1/g),
+  ].map((match) => match[2]!);
+  return targets.some((target) => {
+    const name = target.slice(target.search(/[^/\\]*$/));
+    const runnable = SCRIPT_FILE_EXT_RE.test(name) || !name.includes(".");
+    return runnable && rest.split(name).length > 2;
+  });
+}
+
 /**
  * Drops the body of a quoted heredoc that `cat` or `tee` only writes out, so file contents are
  * not judged as commands. Anything less certain is left as it was.
  */
 function stripDataHeredocs(command: string): string {
+  const openers: Array<string> = [];
   let quote: "'" | '"' | null = null;
   let pending: { readonly tabs: boolean; readonly delimiter: string } | null = null;
   let lineStart = 0;
@@ -1706,6 +1757,7 @@ function stripDataHeredocs(command: string): string {
     } else if (ch === "\n") {
       if (pending) {
         if (BODY_MAY_RUN_RE.test(command.slice(lineStart, i))) return command;
+        openers.push(command.slice(lineStart, i));
         let next = i + 1;
         let closed = false;
         while (next <= command.length && !closed) {
@@ -1724,7 +1776,9 @@ function stripDataHeredocs(command: string): string {
       lineStart = i + 1;
     }
   }
-  return pending ? command : kept + command.slice(keptFrom);
+  if (pending) return command;
+  const stripped = kept + command.slice(keptFrom);
+  return openers.some((opener) => heredocTargetReused(opener, stripped)) ? command : stripped;
 }
 
 export function classifyDeleteCommand(input: DeleteGuardInput): DeleteGuardResult {
@@ -2171,9 +2225,16 @@ function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardRes
     return null;
   };
 
-  for (const step of splitCommandSteps(command)) {
+  const steps = splitCommandSteps(command);
+  const dataOnlySteps: Array<string> = [];
+  for (const [stepIndex, step] of steps.entries()) {
     const trimmed = step.raw.trim();
     if (trimmed.length === 0) continue;
+
+    if (isDataOnlyStep(steps, stepIndex, powerShellSyntax)) {
+      dataOnlySteps.push(trimmed);
+      continue;
+    }
 
     if (DOTNET_DELETE_RE.test(trimmed) || METHOD_DELETE_RE.test(trimmed)) {
       return {
@@ -2897,7 +2958,8 @@ function classifyDeleteCommandUnguarded(input: DeleteGuardInput): DeleteGuardRes
     };
   }
 
-  if (hasDeleteSyntax(command)) {
+  const runnableText = dataOnlySteps.reduce((text, data) => text.replace(data, " "), command);
+  if (hasDeleteSyntax(runnableText)) {
     if (hasUnparsedCompoundStep || (!sawAllowedDelete && !sawVerifiedSafeDelete)) {
       return {
         kind: "deny",
