@@ -126,13 +126,26 @@ describe("VENATOR native T3 Code autonomous execution & security boundaries", ()
     expect(acpRequestIsGuardedDelete(FULL_ACCESS_POLICY, other, "win32", [brain])).toBe(true);
   });
 
-  it("keeps asking when a relative script path would escape the workspace if its cd failed", () => {
-    // `cd sub; ..\..\x` still runs x from the original directory when the cd fails, so the guard
-    // cannot tell it from an escape. The same work from the workspace root is allowed (test 3).
-    const req = makeExecuteRequest(
-      "cd apps\\desktop; ..\\..\\node_modules\\.bin\\vp.cmd test run src/app/DesktopUserData.test.ts",
-    );
-    expect(acpRequestIsGuardedDelete(FULL_ACCESS_POLICY, req, "win32")).toBe(true);
+  // `cd sub; ..\\..\\x` still runs x from the original directory when the cd fails. That only
+  // matters when a file is there and could delete something.
+  it.each([
+    { fallback: undefined, kind: "none" },
+    { fallback: "@echo off", kind: "none" },
+    { fallback: "rmdir /s /q C:\\data", kind: "deny" },
+  ])("judges the script a failed cd would run: $fallback", ({ fallback, kind }) => {
+    const files: Record<string, string> = {
+      "C:\\work\\repo\\node_modules\\.bin\\vp.cmd": "@echo off",
+      ...(fallback === undefined ? {} : { "C:\\node_modules\\.bin\\vp.cmd": fallback }),
+    };
+    const result = classifyDeleteCommand({
+      command: "cd apps\\desktop; ..\\..\\node_modules\\.bin\\vp.cmd test run",
+      hookCwd: "C:\\work\\repo",
+      roots: ["C:\\work\\repo"],
+      platform: "win32",
+      realPath: (file) => (file in files ? file : undefined),
+      readScript: (file) => files[file],
+    });
+    expect(result.kind).toBe(kind);
   });
 
   it("6. still requires approval / blocks genuine destructive deletes outside the workspace", () => {

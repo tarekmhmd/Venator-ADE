@@ -448,27 +448,27 @@ function piApprovalRequestKind(title: string): "command" | "file-change" {
     : "command";
 }
 
-function piDeleteGuardDenies(
+/** Why T3's delete guard holds a Pi shell command for the user, or undefined when it runs. */
+function piDeleteGuardHoldReason(
   message: string,
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   sessionCwd: string,
   platform: NodeJS.Platform,
-): boolean {
+): string | undefined {
   const parsed = Option.getOrUndefined(decodePiJson(message));
   const command = recordString(parsed, "command")?.trim();
   // Fail closed when the extension summary was truncated or had no readable command.
-  if (!command) return true;
+  if (!command) return "the command could not be read from the confirmation";
   const cwd = runtimePolicy.cwd ?? sessionCwd;
   const commandCwd = recordString(parsed, "cwd")?.trim();
-  return (
-    classifyDeleteCommand({
-      command,
-      hookCwd: commandCwd || cwd,
-      roots: [...(cwd ? [cwd] : []), ...(runtimePolicy.workspace?.extraRoots ?? [])],
-      platform,
-      ...hostDeleteGuardProbes(platform),
-    }).kind === "deny"
-  );
+  const verdict = classifyDeleteCommand({
+    command,
+    hookCwd: commandCwd || cwd,
+    roots: [...(cwd ? [cwd] : []), ...(runtimePolicy.workspace?.extraRoots ?? [])],
+    platform,
+    ...hostDeleteGuardProbes(platform),
+  });
+  return verdict.kind === "deny" ? verdict.reason : undefined;
 }
 
 /** Pi 1.4.0 rejects prompts with this when they race a compaction it already started. */
@@ -1986,17 +1986,34 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           method === "confirm" && approvalTitle === PI_DELETE_GUARD_CONFIRM_TITLE;
         const activeRuntimePolicy =
           threadState?.activeTurn?.turnInput.runtimePolicy ?? input.runtimePolicy;
-        if (
-          isDeleteGuardConfirm &&
-          activeRuntimePolicy.runtimeMode === "full-access" &&
-          !piDeleteGuardDenies(approvalMessage, activeRuntimePolicy, cwd, hostPlatform)
-        ) {
-          yield* connection.send({
-            type: "extension_ui_response",
-            id: nativeRequestId,
-            confirmed: true,
+        if (isDeleteGuardConfirm && activeRuntimePolicy.runtimeMode === "full-access") {
+          const guardReason = piDeleteGuardHoldReason(
+            approvalMessage,
+            activeRuntimePolicy,
+            cwd,
+            hostPlatform,
+          );
+          if (guardReason === undefined) {
+            yield* Effect.logInfo("orchestration-v2.pi-permission-decision", {
+              nativeRequestId,
+              runtimeMode: activeRuntimePolicy.runtimeMode,
+              outcome: "allowed",
+              reason: "policy_allow",
+            });
+            yield* connection.send({
+              type: "extension_ui_response",
+              id: nativeRequestId,
+              confirmed: true,
+            });
+            return;
+          }
+          yield* Effect.logWarning("orchestration-v2.pi-permission-decision", {
+            nativeRequestId,
+            runtimeMode: activeRuntimePolicy.runtimeMode,
+            outcome: "held",
+            reason: "delete_guard",
+            guardReason,
           });
-          return;
         }
         const approvalKey = `${approvalTitle.length}:${approvalTitle}${approvalMessage}`;
         if (method === "confirm" && !isDeleteGuardConfirm && sessionApprovals.has(approvalKey)) {

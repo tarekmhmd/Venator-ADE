@@ -4534,6 +4534,8 @@ describe("PiAdapterV2", () => {
         for (const [id, command] of [
           ["dg-none", "git status"],
           ["dg-inside", "rm -rf dist"],
+          // Longer than the 4,000-character card summary: the extension sends it whole.
+          ["dg-long", `echo ${"x".repeat(9_000)}`],
         ] as const) {
           yield* fake.emit({
             type: "extension_ui_request",

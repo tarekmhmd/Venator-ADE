@@ -2443,6 +2443,106 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
   // Frames as agy 1.5.11 sent them for `run_command` with `WaitMsBeforeAsync`: the prompt returns
   // end_turn while the command runs, and the agent replies when the command finishes.
+  // agy rejects `yolo`, so a Full access session stays in `default` and asks for everything;
+  // T3 answers from the live policy and never shows a card for what it allows.
+  it.effect(
+    "answers a Full access request from policy when the continuation run never starts",
+    () =>
+      Effect.gen(function* () {
+        const { command, offers, send, startTurn, throughTerminal, requestPermission, events } =
+          yield* openSessionWithRunningCommand({ IsDaemon: true, WaitMsBeforeAsync: 500 });
+        yield* startTurn(1, false);
+        yield* throughTerminal;
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "completed",
+          rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+        });
+        assert.lengthOf(offers, 1, "the finished daemon must wake the thread");
+        const permission = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "call_analyze",
+              kind: "execute",
+              title: "node analyze.mjs",
+              status: "pending",
+              rawInput: { CommandLine: "node analyze.mjs" },
+            },
+            options: [
+              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          },
+          { requestId: "permission-lost-wake", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        // The wake is never dispatched (lost or refused); policy answers after a bounded wait.
+        yield* TestClock.adjust("31 seconds");
+        assert.deepEqual(yield* Fiber.join(permission), {
+          outcome: { outcome: "selected", optionId: "allow" },
+        });
+        const seen = yield* Queue.clear(events);
+        assert.isFalse(
+          seen.some((event) => event.type === "runtime_request.updated"),
+          "a request policy allows never becomes a runtime request",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    { runtimeMode: "full-access" as const, outcome: { outcome: "selected", optionId: "allow" } },
+    { runtimeMode: "approval-required" as const, outcome: { outcome: "cancelled" } },
+  ])(
+    "answers another agy session's $runtimeMode request from policy, cancelling only what needs the user",
+    ({ runtimeMode, outcome }) =>
+      Effect.gen(function* () {
+        const { startTurn, throughTerminal, requestPermission, events } =
+          yield* openSessionWithRunningCommand(
+            { IsDaemon: true, WaitMsBeforeAsync: 500 },
+            undefined,
+            undefined,
+            { runtimeMode },
+          );
+        yield* startTurn(1, false);
+        yield* throughTerminal;
+        const response = yield* requestPermission(
+          {
+            sessionId: "agy-child-session",
+            toolCall: {
+              toolCallId: "call_child",
+              kind: "execute",
+              title: "git status",
+              status: "pending",
+              rawInput: { CommandLine: "git status" },
+            },
+            options: [
+              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          },
+          { requestId: "permission-child", method: "session/request_permission" },
+        );
+        assert.deepEqual(response, { outcome });
+        // A question from another session is never answered for the user.
+        const question = yield* requestPermission(
+          {
+            sessionId: "agy-child-session",
+            toolCall: { toolCallId: "interaction_1", title: "Pick one", status: "pending" },
+            options: [
+              { optionId: "a", name: "A", kind: "allow_once" },
+              { optionId: "b", name: "B", kind: "allow_once" },
+            ],
+          },
+          { requestId: "question-child", method: "session/request_permission" },
+        );
+        assert.deepEqual(question, { outcome: { outcome: "cancelled" } });
+        assert.isFalse(
+          (yield* Queue.clear(events)).some((event) => event.type === "runtime_request.updated"),
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("keeps the run open while a command the agent waits for still runs", () =>
     Effect.gen(function* () {
       const { command, usage, offers, send, startTurn, until, throughPromptSettled } =

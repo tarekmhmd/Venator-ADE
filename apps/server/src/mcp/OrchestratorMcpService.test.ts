@@ -76,7 +76,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import { resolveRuntimeMode, resolveRuntimeModeWithReason } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -4094,11 +4094,15 @@ describe("OrchestratorMcpService provider resolution", () => {
       assert.lengthOf(refused.commands, 0);
 
       // A parent already running in that mode hands it on; a full-access parent may pick it.
-      for (const allowed of [
+      const expectedReasons = ["inherited-from-parent", "none"];
+      for (const [index, allowed] of [
         yield* delegateFrom("approval-required", mode),
         yield* delegateFrom("full-access", undefined),
-      ]) {
+      ].entries()) {
         assert.isTrue(Exit.isSuccess(allowed.outcome), JSON.stringify(allowed.outcome));
+        // The result says which mode the child runs in and why, so a restricted child is explained.
+        if (Exit.isSuccess(allowed.outcome))
+          assert.equal(allowed.outcome.value.runtimeModeReason, expectedReasons[index]);
         assert.deepEqual(
           (allowed.commands[0] as { modelSelection: { options: unknown } }).modelSelection.options,
           mode,
@@ -4117,6 +4121,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       Effect.gen(function* () {
         assert.equal(yield* resolveRuntimeMode("full-access", "inherit", muse), "full-access");
         assert.equal(yield* resolveRuntimeMode("auto", undefined, muse), "approval-required");
+        assert.deepEqual(yield* resolveRuntimeModeWithReason("auto", undefined, muse), {
+          requested: "auto",
+          effective: "approval-required",
+          reason: "provider-does-not-offer-auto",
+        });
       }),
     );
   });

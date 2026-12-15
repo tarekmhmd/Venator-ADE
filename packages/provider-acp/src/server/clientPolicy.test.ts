@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -9,11 +10,15 @@ import * as NodePath from "node:path";
 
 import {
   acpClientExecuteDisposition,
+  acpCommandDeleteGuardReason,
   acpCommandIsGuardedDelete,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
+  acpPermissionRequestCommand,
+  acpRequestDeleteGuardReason,
   acpRequestIsGuardedDelete,
   acpTerminalCommand,
+  acpTerminalCommandCandidates,
   makeAcpClientPolicyGrants,
   type AcpRuntimePolicy,
 } from "./clientPolicy.ts";
@@ -488,6 +493,68 @@ describe("makeAcpClientPolicyGrants", () => {
     assert.isTrue(grants.allowsExecute("turn-9"));
     assert.isTrue(grants.allowsExecute(null));
   });
+
+  it("lets an approved guarded command run once, in its own turn, and nothing else", () => {
+    const grants = makeAcpClientPolicyGrants();
+    // A broad grant, or an approval naming no command, never covers a guarded command.
+    grants.recordApproval({ toolKind: "execute", scope: "session", turnKey: "turn-1" });
+    assert.isFalse(grants.consumeGuardedCommand("turn-1", ["rm -rf ../outside"]));
+    // Another kind's approval naming the command does not either.
+    grants.recordApproval({
+      toolKind: "edit",
+      scope: "turn",
+      turnKey: "turn-1",
+      command: "rm -rf ../outside",
+    });
+    assert.isFalse(grants.consumeGuardedCommand("turn-1", ["rm -rf ../outside"]));
+
+    grants.recordApproval({
+      toolKind: "execute",
+      scope: "session",
+      turnKey: "turn-1",
+      command: "  rm  -rf ../outside ",
+    });
+    assert.isFalse(grants.consumeGuardedCommand("turn-2", ["rm -rf ../outside"]));
+    assert.isFalse(grants.consumeGuardedCommand(null, ["rm -rf ../outside"]));
+    assert.isFalse(grants.consumeGuardedCommand("turn-1", ["rm -rf ../other"]));
+    assert.isTrue(grants.consumeGuardedCommand("turn-1", ["rm -rf ../outside"]));
+    // One approval, one run.
+    assert.isFalse(grants.consumeGuardedCommand("turn-1", ["rm -rf ../outside"]));
+
+    // An approval in a later turn replaces the earlier turn's unused ones.
+    grants.recordApproval({
+      toolKind: "execute",
+      scope: "turn",
+      turnKey: "turn-1",
+      command: "rm -rf ../a",
+    });
+    grants.recordApproval({
+      toolKind: "execute",
+      scope: "turn",
+      turnKey: "turn-2",
+      command: "rm -rf ../b",
+    });
+    assert.isFalse(grants.consumeGuardedCommand("turn-1", ["rm -rf ../a"]));
+    assert.isTrue(grants.consumeGuardedCommand("turn-2", ["rm -rf ../b"]));
+  });
+
+  it("matches a terminal to the command line its shell wrapper runs", () => {
+    assert.deepEqual(acpTerminalCommandCandidates({ command: "rm -rf ../outside" }), [
+      "rm -rf ../outside",
+    ]);
+    assert.includeMembers(
+      [...acpTerminalCommandCandidates({ command: "rm", args: ["-rf", "../outside dir"] })],
+      ["rm -rf '../outside dir'", "rm -rf ../outside dir"],
+    );
+    assert.include(
+      acpTerminalCommandCandidates({ command: "bash", args: ["-lc", "rm -rf ../outside"] }),
+      "rm -rf ../outside",
+    );
+    assert.include(
+      acpTerminalCommandCandidates({ command: "cmd.exe", args: ["/c", "rd /s /q ..\\x"] }),
+      "rd /s /q ..\\x",
+    );
+  });
 });
 
 describe("ACP delete guard", () => {
@@ -608,4 +675,124 @@ describe("ACP delete guard", () => {
       ),
     );
   });
+
+  it("gives the classifier's reason for a hold and none for a command it lets through", () => {
+    const outside: EffectAcpSchema.RequestPermissionRequest = {
+      options: [],
+      sessionId: "s-1",
+      toolCall: {
+        toolCallId: "tc-reason",
+        kind: "execute",
+        rawInput: { CommandLine: "rm -rf /tmp/outside", Cwd: "/workspace/repo" },
+      },
+    };
+    const reason = acpRequestDeleteGuardReason(posixPolicy, outside, "linux");
+    assert.isString(reason);
+    assert.isAbove(reason!.length, 0);
+    assert.equal(
+      acpCommandDeleteGuardReason(
+        posixPolicy,
+        { command: "rm -rf /tmp/outside", cwd: "/workspace/repo" },
+        "linux",
+      ),
+      reason,
+    );
+    assert.isUndefined(
+      acpCommandDeleteGuardReason(posixPolicy, { command: "git status" }, "linux"),
+    );
+    assert.deepEqual(acpPermissionRequestCommand(outside.toolCall), {
+      command: "rm -rf /tmp/outside",
+      cwd: "/workspace/repo",
+    });
+    // A request naming no command gives the guard nothing to hold.
+    assert.isUndefined(
+      acpRequestDeleteGuardReason(
+        posixPolicy,
+        { options: [], sessionId: "s-1", toolCall: { toolCallId: "tc-none" } },
+        "linux",
+      ),
+    );
+  });
+});
+
+describe("full-access requests the policy allows", () => {
+  const policy: AcpRuntimePolicy = { runtimeMode: "full-access", cwd: "/workspace/repo" };
+
+  it("allows every tool kind, including a missing or unknown one", () => {
+    for (const kind of [
+      undefined,
+      "read",
+      "edit",
+      "delete",
+      "move",
+      "search",
+      "execute",
+      "think",
+      "fetch",
+      "switch_mode",
+      "other",
+    ] as const) {
+      assert.equal(acpPermissionDisposition(policy, permissionRequest(kind)), "allow", kind);
+    }
+    assert.equal(
+      acpPermissionDisposition(policy, {
+        ...permissionRequest(undefined),
+        toolCall: {
+          toolCallId: "unknown-kind",
+          kind: "browse" as EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"],
+        },
+      } as EffectAcpSchema.RequestPermissionRequest),
+      "allow",
+    );
+    // A change whose paths cannot be read is still allowed: Full access has no folder bound.
+    assert.equal(
+      acpPermissionDisposition(policy, {
+        ...permissionRequest("edit"),
+        toolCall: {
+          toolCallId: "unread",
+          kind: "edit",
+          content: [
+            { type: "mystery" },
+          ] as unknown as EffectAcpSchema.RequestPermissionRequest["toolCall"]["content"],
+        },
+      } as EffectAcpSchema.RequestPermissionRequest),
+      "allow",
+    );
+  });
+});
+
+// The live failure: a full-access agent testing in a sibling worktree was stopped for approval,
+// because the package shim it ran sits outside the folder its thread started in.
+describe("tools outside the thread's folder in full access", () => {
+  it.effect.each([
+    { text: "echo building", held: false },
+    { text: "rm -rf build", held: true },
+  ])("holds only a script that deletes: $text", ({ text, held }) =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const shim = platform === "win32" ? "tool.cmd" : "tool.sh";
+      const commandFor = (file: string) => (platform === "win32" ? file : `bash ${file}`);
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const cwd = path.join(root, "thread");
+      const other = path.join(root, "worktree");
+      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(other);
+      yield* fs.writeFileString(path.join(other, shim), `${text}\n`);
+      const request = {
+        sessionId: "session",
+        options: [],
+        toolCall: {
+          toolCallId: "call",
+          kind: "execute",
+          rawInput: { CommandLine: commandFor(path.join(other, shim)), Cwd: other },
+        },
+      } as unknown as EffectAcpSchema.RequestPermissionRequest;
+      const policy = { runtimeMode: "full-access", cwd } as const;
+
+      assert.strictEqual(acpPermissionDisposition(policy, request), "allow");
+      assert.strictEqual(acpRequestIsGuardedDelete(policy, request, platform), held);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -10909,6 +10909,13 @@
   "9fcf43f2644e7fe9": "Leverantörer som stöder det godkänner rutinåtgärder; andra frågar fortfarande.",
   "782f53e41d8cb118": "Full åtkomst",
   "6420d1b544e25bc0": "Tillåt kommandon och ändringar utan att fråga.",
+  "fff2c97eeb2366fc": [
+    "Den här leverantören erbjuder inte ",
+    ["requested"],
+    ", så den körs som ",
+    ["effective"],
+    "."
+  ],
   "f3e628efe079a3fc": [["organization"], " begränsar trådar till ", ["mode"], "."],
   "d11234c744676a1e": ["Visa ", ["label"]],
   "993dcd04611f9571": "Spara säkert",

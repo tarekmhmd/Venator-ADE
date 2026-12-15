@@ -167,6 +167,19 @@ function toolInputSummary(input: unknown): string {
     " more characters not shown (sha256 " + hash + ")";
 }
 
+// T3's delete guard reads the command and cwd from this text, so it must be whole: a cut
+// command cannot be classified and would reach the user although the policy allows it.
+// Only an input past any real command line's size is cut, and T3 then holds it.
+function deleteGuardInputDetail(input: unknown): string {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(input, null, 2);
+  } catch {
+    text = undefined;
+  }
+  return text !== undefined && text.length <= 1_000_000 ? text : toolInputSummary(input);
+}
+
 function parseSseOrJson(body: string, contentType: string): JsonRpcResponse {
   if (contentType.includes("text/event-stream")) {
     for (const line of body.split("\\n")) {
@@ -504,7 +517,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       if (toolName !== "bash" && toolName !== "powershell") return;
       const approved = await ctx.ui.confirm(
         DELETE_GUARD_CONFIRM_TITLE,
-        toolInputSummary(input),
+        deleteGuardInputDetail(input),
         { signal: ctx.signal },
       );
       if (!approved) {

@@ -11054,6 +11054,13 @@
   "9fcf43f2644e7fe9": "Unterstützte Anbieter genehmigen Routineaktionen; andere fragen weiterhin nach.",
   "782f53e41d8cb118": "Vollzugriff",
   "6420d1b544e25bc0": "Befehle und Änderungen ohne Nachfrage erlauben.",
+  "fff2c97eeb2366fc": [
+    "Dieser Anbieter bietet ",
+    ["requested"],
+    " nicht an, daher läuft er als ",
+    ["effective"],
+    "."
+  ],
   "f3e628efe079a3fc": [["organization"], " beschränkt Threads auf ", ["mode"], "."],
   "d11234c744676a1e": [["label"], " anzeigen"],
   "993dcd04611f9571": "Sicher speichern",

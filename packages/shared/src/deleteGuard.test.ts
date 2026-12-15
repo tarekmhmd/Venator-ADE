@@ -648,3 +648,106 @@ describe("deleteGuard.classifyDeleteCommand", () => {
     });
   });
 });
+
+// Delegated agents under a full-access parent were stopped on these: they worked in sibling git
+// worktrees, outside the folder their thread started in.
+describe("scripts outside the workspace roots", () => {
+  const thread = {
+    hookCwd: "E:\\vanator-ADE",
+    roots: ["E:\\vanator-ADE"],
+    platform: "win32" as const,
+    homeDir: "C:\\Users\\me",
+  };
+  const shim =
+    '@SETLOCAL\r\n@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe" "%~dp0\\..\\vp" %*\r\n)\r\n';
+  const files = (entries: Record<string, string>) => ({
+    realPath: (file: string) => (file in entries ? file : undefined),
+    readScript: (file: string) => entries[file],
+  });
+  const installed = files({
+    "C:\\vstand-ui\\node_modules\\.bin\\effect-tsgo.cmd": shim,
+    "C:\\vstand-ui\\apps\\server\\node_modules\\.bin\\vp.cmd": shim,
+    "C:\\vstand-sync\\apps\\server\\node_modules\\.bin\\vp.cmd": shim,
+  });
+
+  it.each([
+    "cd C:\\vstand-ui\\packages\\client-runtime; ..\\..\\node_modules\\.bin\\effect-tsgo.cmd tsrs --noEmit; if ($LASTEXITCODE -eq 0) { C:\\vstand-ui\\apps\\server\\node_modules\\.bin\\vp.cmd test run src/state/boards.test.ts }",
+    "cd C:\\vstand-sync\\apps\\server; .\\node_modules\\.bin\\vp.cmd test run src/vanator/boards",
+    "C:\\vstand-sync\\apps\\server\\node_modules\\.bin\\vp.cmd lint",
+  ])("runs a build or test tool that deletes nothing: %s", (command) => {
+    expect(classifyDeleteCommand({ ...thread, ...installed, command }).kind).toBe("none");
+  });
+
+  it.each([
+    ["a script that deletes", "Remove-Item -Recurse -Force C:\\work"],
+    ["a batch delete", "@echo off\r\nrmdir /s /q C:\\work\r\n"],
+    ["a node delete", "require('fs').rmSync('C:/work', { recursive: true })"],
+  ])("still holds %s", (_, text) => {
+    const result = classifyDeleteCommand({
+      ...thread,
+      ...files({ "C:\\other\\tool.ps1": text }),
+      command: "C:\\other\\tool.ps1",
+    });
+    expect(result.kind).toBe("deny");
+  });
+
+  it("still holds a script it cannot read", () => {
+    const result = classifyDeleteCommand({
+      ...thread,
+      ...files({}),
+      command: "cd C:\\other; .\\tool.ps1",
+    });
+    expect(result.kind).toBe("deny");
+  });
+});
+
+describe("heredocs that only write a file", () => {
+  const bash = { ...WIN32_CTX, shell: "posix" as const };
+
+  it.each([
+    "cat >> notes.test.ts <<'EOF'\nconst a = `${text}\\n`;\nrm -rf /\nEOF",
+    "cat > probe.py <<'EOF'\np='apps/server'\nEOF\npython -I ./probe.py",
+    'tee out.txt <<-"END"\n\t$(rm -rf /)\n\tEND',
+  ])("does not judge the written text: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("none");
+  });
+
+  it.each([
+    "bash <<'EOF'\nrm -rf /\nEOF",
+    "cat <<'EOF' | bash\nrm -rf /\nEOF",
+    "cat <<EOF\n$(rm -rf /)\nEOF",
+    "cat > a <<'EOF'\ntext\nEOF\nrm -rf /",
+    "echo \"cat <<'EOF'\"\nrm -rf /\nEOF",
+    "cat > a <<'EOF'\nrm -rf /",
+  ])("still judges what a shell can run: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
+  });
+});
+
+describe("searching, printing, and recording delete words", () => {
+  const bash = { ...WIN32_CTX, shell: "posix" as const };
+
+  it.each([
+    'grep -rn "rm -rf" packages',
+    'rg -n "unlink|rmSync" apps 2>/dev/null | head -20',
+    'git log --grep "remove rm calls" --oneline',
+    'git commit -m "fix: stop rm from being held"',
+    'echo "run rm -rf later"',
+  ])("reads the delete word as text: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("none");
+  });
+
+  it.each([
+    "echo rm -rf / | bash",
+    "echo 'rm -rf /' | tee go.sh | sh",
+    'echo "rm -rf /" > go.sh; bash go.sh',
+    'echo "$(rm -rf /)"',
+    "rg --pre rm foo /",
+    "git grep -O'rm' foo",
+    "grep x a.txt; rm -rf /",
+    "cat <<'EOF' > go.sh\nrm -rf /\nEOF\nbash go.sh",
+    "tee run <<'EOF'\nrm -rf /\nEOF\nchmod +x run && ./run",
+  ])("still holds text that can run: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
+  });
+});

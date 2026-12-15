@@ -1,5 +1,7 @@
 import {
   type ModelSelection,
+  resolveEffectiveRuntimeMode,
+  type RuntimeModeResolution,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
@@ -36,14 +38,14 @@ export function interactionModeRank(mode: ProviderInteractionMode): number {
  * An inherited mode the target provider does not offer steps down to the
  * broadest one it does; an explicitly requested one is refused instead.
  */
-export function resolveRuntimeMode(
+export function resolveRuntimeModeWithReason(
   parentMode: RuntimeMode,
   requested: OrchestratorMcpRuntimeMode | undefined,
   target?: {
     readonly modelSelection: ModelSelection;
     readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   },
-): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> {
+): Effect.Effect<RuntimeModeResolution, OrchestratorMcpFailure> {
   const inherited = requested === undefined || requested === "inherit";
   const resolved = inherited ? parentMode : requested;
   if (runtimeModeRank(resolved) > runtimeModeRank(parentMode)) {
@@ -55,10 +57,12 @@ export function resolveRuntimeMode(
     );
   }
   const supported = target?.supportedRuntimeModes;
-  if (supported === undefined || supported.length === 0 || supported.includes(resolved)) {
-    return Effect.succeed(resolved);
-  }
-  if (!inherited) {
+  if (
+    !inherited &&
+    supported !== undefined &&
+    supported.length > 0 &&
+    !supported.includes(resolved)
+  ) {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "invalid_request",
@@ -67,12 +71,26 @@ export function resolveRuntimeMode(
     );
   }
   return Effect.succeed(
-    supported
-      .filter((mode) => runtimeModeRank(mode) <= runtimeModeRank(resolved))
-      .toSorted((left, right) => runtimeModeRank(right) - runtimeModeRank(left))[0] ??
-      "approval-required",
+    resolveEffectiveRuntimeMode({
+      requested: resolved,
+      supported,
+      inheritedFromParent: inherited,
+    }),
   );
 }
+
+/** The same, for the mode alone. */
+export const resolveRuntimeMode = (
+  parentMode: RuntimeMode,
+  requested: OrchestratorMcpRuntimeMode | undefined,
+  target?: {
+    readonly modelSelection: ModelSelection;
+    readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
+  },
+): Effect.Effect<RuntimeMode, OrchestratorMcpFailure> =>
+  resolveRuntimeModeWithReason(parentMode, requested, target).pipe(
+    Effect.map((resolution) => resolution.effective),
+  );
 
 /** The same, for interaction modes. */
 export function resolveInteractionMode(

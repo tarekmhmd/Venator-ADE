@@ -6296,6 +6296,300 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("answers full-access requests from policy with no card, even after the turn ends", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-policy-answers-" });
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
+      let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath,
+        wrapRuntime: (runtime) => ({
+          ...runtime,
+          handleRequestPermission: (handler) =>
+            Effect.sync(() => {
+              requestPermission = handler;
+            }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+        }),
+      });
+      const instanceId = ProviderInstanceId.make("acp-test-full-access-policy-answers");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          interruptPromptOnCancel: true,
+          makeRuntime: (input) =>
+            Effect.sync(() => {
+              runtimeInput = input;
+            }).pipe(Effect.andThen(makeRuntime(input))),
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-full-access-policy-answers");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspaceDir,
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-policy-answers"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const pendingRequests = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+      const turnEnded = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) =>
+          event.type === "runtime_request.updated"
+            ? Queue.offer(pendingRequests, event.runtimeRequest)
+            : event.type === "turn.terminal"
+              ? Deferred.succeed(turnEnded, undefined)
+              : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      if (requestPermission === undefined) {
+        return yield* Effect.die("ACP runtime must register a permission handler");
+      }
+      // Every request below arrives after the turn has ended: no run is open to show a card in.
+      yield* Deferred.await(turnEnded);
+      const allowOnce = { optionId: "allow-once", name: "Allow once", kind: "allow_once" as const };
+      const rejectOnce = { optionId: "reject-once", name: "Deny", kind: "reject_once" as const };
+      const cases: ReadonlyArray<{
+        readonly id: string;
+        readonly toolCall: Omit<EffectAcpSchema.RequestPermissionRequest["toolCall"], "toolCallId">;
+        readonly options: EffectAcpSchema.RequestPermissionRequest["options"];
+        readonly outcome: EffectAcpSchema.RequestPermissionResponse["outcome"];
+      }> = [
+        {
+          id: "late-command",
+          toolCall: { title: "git status", kind: "execute", rawInput: { command: "git status" } },
+          options: [allowOnce, rejectOnce],
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        },
+        {
+          // No kind, no input and an unknown tool: Full access still lets it run.
+          id: "missing-kind",
+          toolCall: { title: "Run a tool" },
+          options: [allowOnce, rejectOnce],
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        },
+        {
+          id: "fetch-kind",
+          toolCall: { title: "Fetch a page", kind: "fetch", rawInput: { url: "https://x" } },
+          options: [allowOnce, rejectOnce],
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        },
+        {
+          // A blank one-time id names no choice, so policy takes the agent's other allow.
+          id: "blank-once-id",
+          toolCall: { title: "Edit", kind: "edit", rawInput: { path: "a.ts" } },
+          options: [
+            { optionId: " ", name: "Allow once", kind: "allow_once" },
+            { optionId: "allow-always", name: "Always", kind: "allow_always" },
+            rejectOnce,
+          ],
+          outcome: { outcome: "selected", optionId: "allow-always" },
+        },
+        {
+          // Nothing to approve with: answered at once rather than shown as a useless card.
+          id: "reject-only",
+          toolCall: { title: "Run", kind: "execute", rawInput: { command: "git status" } },
+          options: [rejectOnce],
+          outcome: { outcome: "cancelled" },
+        },
+      ];
+      for (const testCase of cases) {
+        const response = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: { toolCallId: testCase.id, ...testCase.toolCall },
+            options: testCase.options,
+          },
+          { requestId: testCase.id, method: "session/request_permission" },
+        );
+        assert.deepEqual(response.outcome, testCase.outcome, testCase.id);
+        yield* runtimeInput!.onOutgoingResponse!(testCase.id);
+      }
+      assert.equal(
+        (yield* Queue.clear(pendingRequests)).length,
+        0,
+        "no runtime request is created for a request policy answers",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "runs a guarded client-terminal command once after the user approves exactly that command",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-guarded-term-ws-" });
+        const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-guarded-term-out-" });
+        // A script outside the thread's folders that can delete is held by the delete guard.
+        const script = path.join(outsideDir, "inspect.js");
+        yield* fs.writeFileString(script, "// calls fs.rmSync\nprocess.exit(0);\n");
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
+        let createTerminal: Parameters<RuntimeService["handleCreateTerminal"]>[0] | undefined;
+        let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
+        const promptStarted = yield* Deferred.make<void>();
+        const makeRuntime = makeMockRuntime({
+          childProcessSpawner,
+          mockAgentPath,
+          environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            prompt: (req) =>
+              Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(runtime.prompt(req))),
+            handleRequestPermission: (handler) =>
+              Effect.sync(() => {
+                requestPermission = handler;
+              }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+            handleCreateTerminal: (handler) =>
+              Effect.sync(() => {
+                createTerminal = handler;
+              }).pipe(Effect.andThen(runtime.handleCreateTerminal(handler))),
+          }),
+        });
+        const instanceId = ProviderInstanceId.make("acp-test-guarded-terminal-consent");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            interruptPromptOnCancel: true,
+            makeRuntime: (input) =>
+              Effect.sync(() => {
+                runtimeInput = input;
+              }).pipe(Effect.andThen(makeRuntime(input))),
+          },
+          selfInvocation,
+          clientTerminals: {},
+        });
+        const threadId = ThreadId.make("thread-acp-guarded-terminal-consent");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspaceDir,
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-guarded-terminal"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const pendingRequests = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pendingRequests, event.runtimeRequest)
+              : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const turnFiber = yield* runtime
+          .startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+            }),
+          )
+          .pipe(Effect.forkScoped);
+        if (requestPermission === undefined || createTerminal === undefined) {
+          return yield* Effect.die("ACP runtime must register permission and terminal handlers");
+        }
+        yield* Deferred.await(promptStarted);
+        const terminalRequest = { sessionId: "mock-session-1", command: "node", args: [script] };
+        const createGuardedTerminal = (requestId: string) =>
+          createTerminal!(terminalRequest, { requestId, method: "terminal/create" }).pipe(
+            Effect.exit,
+          );
+
+        const refused = yield* createGuardedTerminal("guarded-terminal-1");
+        assert.isTrue(Exit.isFailure(refused));
+        assert.include(
+          Cause.pretty((refused as Exit.Failure<unknown, unknown>).cause),
+          "delete guard",
+        );
+
+        const permissionFiber = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "guarded-command",
+              kind: "execute",
+              title: "Run the script",
+              rawInput: { command: `node ${script}` },
+            },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject-once", name: "Deny", kind: "reject_once" },
+            ],
+          },
+          { requestId: "guarded-command", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped);
+        const pending = yield* Queue.take(pendingRequests);
+        assert.equal(pending.kind, "command");
+        const responseFiber = yield* runtime
+          .respondToRuntimeRequest({ requestId: pending.id, decision: "accept" })
+          .pipe(Effect.forkScoped);
+        assert.deepEqual((yield* Fiber.join(permissionFiber)).outcome, {
+          outcome: "selected",
+          optionId: "allow-once",
+        });
+        if (runtimeInput?.onOutgoingResponse === undefined) {
+          return yield* Effect.die("ACP runtime must expose native response acknowledgements");
+        }
+        yield* runtimeInput.onOutgoingResponse("guarded-command");
+        yield* Fiber.join(responseFiber);
+
+        // The approval covers exactly one run of exactly that command.
+        assert.isTrue(Exit.isSuccess(yield* createGuardedTerminal("guarded-terminal-2")));
+        assert.isTrue(Exit.isFailure(yield* createGuardedTerminal("guarded-terminal-3")));
+
+        if (pending.providerTurnId !== null) {
+          yield* runtime.interruptTurn({ providerThread, providerTurnId: pending.providerTurnId });
+        }
+        yield* Fiber.join(turnFiber);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("never converts approval-required asks into allows for non-guarded commands", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

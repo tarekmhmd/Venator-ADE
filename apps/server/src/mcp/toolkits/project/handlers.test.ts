@@ -174,6 +174,7 @@ const clientLaunchHarness = (input: {
               projectId: launch.projectId,
               title: launch.title,
               modelSelection: launch.modelSelection,
+              runtimeMode: launch.runtimeMode,
             },
             runs: [],
           },
@@ -306,6 +307,16 @@ it.effect(
         hostedAppUrl: "https://t3.example.com",
       });
       expect(aboveCeiling.launched[0]?.runtimeMode).toBe("auto-accept-edits");
+      // The lowering is never silent: the result names the mode that applies and why.
+      expect(aboveCeiling.result).toMatchObject({
+        requestedRuntimeMode: "full-access",
+        effectiveRuntimeMode: "auto-accept-edits",
+        runtimeModeReason: "client-access-ceiling",
+      });
+      expect(belowCeiling.result).toMatchObject({
+        effectiveRuntimeMode: "approval-required",
+        runtimeModeReason: "none",
+      });
       expect(aboveCeiling.result).toMatchObject({
         link: `https://t3.example.com/threads/environment/${encodeURIComponent(aboveCeiling.launched[0]?.threadId ?? "")}`,
       });
@@ -397,6 +408,10 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const inherited = yield* launchPi();
     expect(inherited.launched[0]?.runtimeMode).toBe("auto-accept-edits");
+    expect(inherited.result).toMatchObject({
+      effectiveRuntimeMode: "auto-accept-edits",
+      runtimeModeReason: "provider-does-not-offer-auto",
+    });
 
     const requested = yield* launchPi("auto");
     expect(requested.result).toMatchObject({ code: "invalid_request" });

@@ -70,6 +70,7 @@ import {
   orchestratorMcpThreadReadOnly,
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
+  runtimeModeResolutionResult,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -143,6 +144,7 @@ import {
   refuseAgentModePick,
   resolveInteractionMode,
   resolveRuntimeMode,
+  resolveRuntimeModeWithReason,
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
@@ -3190,11 +3192,12 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
-      const runtimeMode = yield* resolveRuntimeMode(
+      const modeResolution = yield* resolveRuntimeModeWithReason(
         parent.thread.runtimeMode,
         input.runtimeMode,
         target,
       );
+      const runtimeMode = modeResolution.effective;
       const interactionMode = yield* resolveInteractionMode(
         parent.thread.interactionMode,
         input.interactionMode,
@@ -3335,9 +3338,10 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
+          const delegated = yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
+          return { ...delegated, ...runtimeModeResolutionResult(modeResolution) };
         }),
       );
     }),
@@ -3618,11 +3622,12 @@ const make = Effect.gen(function* () {
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
                 skipAgentModeRefusal: isRetryOfAcceptedCreation,
               });
-              const runtimeMode = yield* resolveRuntimeMode(
+              const modeResolution = yield* resolveRuntimeModeWithReason(
                 parent.thread.runtimeMode,
                 request.runtimeMode,
                 target,
               );
+              const runtimeMode = modeResolution.effective;
               const interactionMode = yield* resolveInteractionMode(
                 parent.thread.interactionMode,
                 request.interactionMode,
@@ -3782,6 +3787,16 @@ const make = Effect.gen(function* () {
                 creationSource: projection.thread.creationSource,
                 providerInstanceId: resolvedModelSelection.instanceId,
                 model: resolvedModelSelection.model,
+                // A replay reports the mode the thread holds now, not what this call resolved.
+                ...runtimeModeResolutionResult(
+                  projection.thread.runtimeMode === modeResolution.effective
+                    ? modeResolution
+                    : {
+                        ...modeResolution,
+                        effective: projection.thread.runtimeMode,
+                        reason: "changed-after-creation",
+                      },
+                ),
               } satisfies OrchestratorMcpCreatedThread;
             }),
           { concurrency: 1 },

@@ -2,10 +2,11 @@ import {
   managedRuntimeModeDenial,
   providerRuntimeModeLimitMessage,
 } from "@t3tools/client-runtime/contract-labels";
-import type {
-  ManagedPolicySummary,
-  ProviderRuntimeModeLimit,
-  RuntimeMode,
+import {
+  type ManagedPolicySummary,
+  type ProviderRuntimeModeLimit,
+  resolveEffectiveRuntimeMode,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -46,7 +47,10 @@ export const runtimeModeConfig: Record<
 
 export const runtimeModeOptions = Object.keys(runtimeModeConfig) as RuntimeMode[];
 
-/** The modes a provider supports (all when it reports none) and the mode a thread really runs in. */
+/**
+ * The modes a provider supports (all when it reports none) and the mode a thread really runs in:
+ * the broadest supported mode within the one asked for, with `reason` when that is lower.
+ */
 export function resolveCompatibleRuntimeMode(
   runtimeMode: RuntimeMode,
   supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined,
@@ -55,7 +59,29 @@ export function resolveCompatibleRuntimeMode(
     supportedRuntimeModes && supportedRuntimeModes.length > 0
       ? runtimeModeOptions.filter((mode) => supportedRuntimeModes.includes(mode))
       : runtimeModeOptions;
-  return { modes, mode: modes.includes(runtimeMode) ? runtimeMode : (modes[0] ?? runtimeMode) };
+  const { effective, reason } = resolveEffectiveRuntimeMode({
+    requested: runtimeMode,
+    supported: modes,
+  });
+  return { modes, mode: effective, reason };
+}
+
+/**
+ * One line saying why the composer runs a mode below the one asked for. The composer only lowers
+ * it for a provider that lacks the mode; an administrator's ceiling has its own message.
+ */
+export function runtimeModeReasonNote(
+  resolution: {
+    readonly requested: RuntimeMode;
+    readonly effective: RuntimeMode;
+    readonly reason: string;
+  },
+  resolve: MessageResolver = m,
+): string | undefined {
+  if (!resolution.reason.startsWith("provider-does-not-offer-")) return undefined;
+  return resolve(
+    msg`This provider does not offer ${{ requested: resolve(runtimeModeConfig[resolution.requested].label) }}, so it runs as ${{ effective: resolve(runtimeModeConfig[resolution.effective].label) }}.`,
+  );
 }
 
 /**

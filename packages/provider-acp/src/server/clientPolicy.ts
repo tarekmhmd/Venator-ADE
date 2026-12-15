@@ -345,8 +345,11 @@ function acpRequestCommand(toolCall: EffectAcpSchema.RequestPermissionRequest["t
   return toolCall.kind === "execute" ? /`([^`]+)`/.exec(toolCall.title ?? "")?.[1] : undefined;
 }
 
-/** Whether the delete guard holds this command for the user even though policy would run it. */
-export function acpCommandIsGuardedDelete(
+/**
+ * The delete guard's reason for holding this command for the user even though policy would run
+ * it, or undefined when the guard lets it through.
+ */
+export function acpCommandDeleteGuardReason(
   runtimePolicy: AcpRuntimePolicy,
   input: {
     readonly command: string;
@@ -355,21 +358,58 @@ export function acpCommandIsGuardedDelete(
     readonly scriptRoots?: ReadonlyArray<string> | undefined;
   },
   platform: NodeJS.Platform,
-): boolean {
+): string | undefined {
   const { cwd } = runtimePolicy;
   const requestCwd = input.cwd?.trim() ? input.cwd : undefined;
-  return (
-    classifyDeleteCommand({
-      command: input.command,
-      hookCwd:
-        requestCwd === undefined
-          ? (cwd ?? "")
-          : (resolveAcpPermissionPath(requestCwd, cwd) ?? requestCwd),
-      roots: [...(cwd === null ? [] : [cwd]), ...(runtimePolicy.workspace?.extraRoots ?? [])],
-      ...(input.scriptRoots === undefined ? {} : { scriptRoots: input.scriptRoots }),
-      platform,
-      ...hostDeleteGuardProbes(platform),
-    }).kind === "deny"
+  const verdict = classifyDeleteCommand({
+    command: input.command,
+    hookCwd:
+      requestCwd === undefined
+        ? (cwd ?? "")
+        : (resolveAcpPermissionPath(requestCwd, cwd) ?? requestCwd),
+    roots: [...(cwd === null ? [] : [cwd]), ...(runtimePolicy.workspace?.extraRoots ?? [])],
+    ...(input.scriptRoots === undefined ? {} : { scriptRoots: input.scriptRoots }),
+    platform,
+    ...hostDeleteGuardProbes(platform),
+  });
+  return verdict.kind === "deny" ? verdict.reason : undefined;
+}
+
+/** Whether the delete guard holds this command for the user even though policy would run it. */
+export function acpCommandIsGuardedDelete(
+  runtimePolicy: AcpRuntimePolicy,
+  input: Parameters<typeof acpCommandDeleteGuardReason>[1],
+  platform: NodeJS.Platform,
+): boolean {
+  return acpCommandDeleteGuardReason(runtimePolicy, input, platform) !== undefined;
+}
+
+/** The command and working folder a permission request's tool call names, if any. */
+export function acpPermissionRequestCommand(
+  toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"],
+): { readonly command: string; readonly cwd: string | undefined } | undefined {
+  const command = acpRequestCommand(toolCall);
+  if (command === undefined) return undefined;
+  const rawInput = unknownRecord(toolCall.rawInput);
+  const cwd = ACP_CWD_FIELDS.map((field) => rawInput?.[field]).find(
+    (value): value is string => typeof value === "string",
+  );
+  return { command, cwd };
+}
+
+/** The delete guard's reason for holding a permission request policy would allow, if any. */
+export function acpRequestDeleteGuardReason(
+  runtimePolicy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+  platform: NodeJS.Platform,
+  scriptRoots?: ReadonlyArray<string> | undefined,
+): string | undefined {
+  const named = acpPermissionRequestCommand(request.toolCall);
+  if (named === undefined) return undefined;
+  return acpCommandDeleteGuardReason(
+    runtimePolicy,
+    { command: named.command, cwd: named.cwd, scriptRoots },
+    platform,
   );
 }
 
@@ -379,13 +419,7 @@ export function acpRequestIsGuardedDelete(
   platform: NodeJS.Platform,
   scriptRoots?: ReadonlyArray<string> | undefined,
 ): boolean {
-  const command = acpRequestCommand(request.toolCall);
-  if (command === undefined) return false;
-  const rawInput = unknownRecord(request.toolCall.rawInput);
-  const cwd = ACP_CWD_FIELDS.map((field) => rawInput?.[field]).find(
-    (value): value is string => typeof value === "string",
-  );
-  return acpCommandIsGuardedDelete(runtimePolicy, { command, cwd, scriptRoots }, platform);
+  return acpRequestDeleteGuardReason(runtimePolicy, request, platform, scriptRoots) !== undefined;
 }
 
 export function acpTerminalCommand(request: {
@@ -419,22 +453,65 @@ export function acpClientExecuteDisposition(
   return acpOperationDisposition(runtimePolicy, { kind: "execute", changedPaths: [] });
 }
 
+/** Shell flags whose next argument is the command line the shell runs. */
+const ACP_SHELL_COMMAND_FLAGS = new Set(["-c", "-lc", "/c", "/C", "-Command", "-command"]);
+
+function normalizeAcpApprovedCommand(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * The command lines a client terminal request may stand for: the joined command and arguments,
+ * and the line a shell wrapper (`bash -c <line>`, `cmd /c <line>`) runs.
+ */
+export function acpTerminalCommandCandidates(request: {
+  readonly command: string;
+  readonly args?: ReadonlyArray<string> | undefined;
+}): ReadonlyArray<string> {
+  const args = request.args ?? [];
+  const candidates = new Set([
+    acpTerminalCommand(request),
+    args.length === 0 ? request.command : [request.command, ...args].join(" "),
+  ]);
+  const flagIndex = args.findIndex((arg) => ACP_SHELL_COMMAND_FLAGS.has(arg));
+  if (flagIndex >= 0 && flagIndex < args.length - 1) {
+    candidates.add(args.slice(flagIndex + 1).join(" "));
+  }
+  return [...candidates].map(normalizeAcpApprovedCommand).filter((value) => value.length > 0);
+}
+
 export interface AcpApprovalGrantInput {
   /** The approved request's ACP tool kind, after ID-only requests take their tracked call's kind. */
   readonly toolKind: string;
   readonly scope: "session" | "turn";
   readonly turnKey: string;
+  /**
+   * The command line the approved request named. A command the delete guard holds runs in a
+   * client terminal only after the user approved exactly that command in the same turn.
+   */
+  readonly command?: string | undefined;
 }
 
 export interface AcpClientPolicyGrants {
   readonly recordApproval: (input: AcpApprovalGrantInput) => void;
   readonly allowsExecute: (turnKey: string | null) => boolean;
+  /**
+   * Uses up the user's approval of one of these exact command lines in this turn, if there is
+   * one. A broad execute grant never covers a command the delete guard holds.
+   */
+  readonly consumeGuardedCommand: (
+    turnKey: string | null,
+    commands: ReadonlyArray<string>,
+  ) => boolean;
 }
 
 /** ACP cannot link commands to terminals; approved execute requests grant execution for the turn or accepted session. */
 export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
   let sessionExecute = false;
   let turnExecute: string | null = null;
+  // Each approval covers one run of its exact command line, in the turn it was given in.
+  let approvedCommands: { readonly turnKey: string; readonly commands: Array<string> } | null =
+    null;
   return {
     recordApproval: (input) => {
       // Other kinds also show as command cards, but approving them must not open terminals.
@@ -444,7 +521,23 @@ export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
       } else {
         turnExecute = input.turnKey;
       }
+      const command = input.command === undefined ? "" : normalizeAcpApprovedCommand(input.command);
+      if (command.length === 0) return;
+      if (approvedCommands === null || approvedCommands.turnKey !== input.turnKey) {
+        approvedCommands = { turnKey: input.turnKey, commands: [] };
+      }
+      approvedCommands.commands.push(command);
     },
     allowsExecute: (turnKey) => sessionExecute || (turnKey !== null && turnExecute === turnKey),
+    consumeGuardedCommand: (turnKey, commands) => {
+      if (turnKey === null || approvedCommands === null || approvedCommands.turnKey !== turnKey) {
+        return false;
+      }
+      const wanted = new Set(commands.map(normalizeAcpApprovedCommand));
+      const index = approvedCommands.commands.findIndex((command) => wanted.has(command));
+      if (index < 0) return false;
+      approvedCommands.commands.splice(index, 1);
+      return true;
+    },
   };
 }
