@@ -6,6 +6,8 @@ import type {
   BoardFieldId,
   BoardPriority,
   BoardReadiness,
+  BoardRunConfig,
+  BoardScope,
   BoardSyncMode,
   BoardTask,
   BoardTaskId,
@@ -13,6 +15,10 @@ import type {
   BoardViewPrefs,
   EnvironmentId,
   ExecutionState,
+  ModelSelection,
+  ProjectId,
+  ProviderInteractionMode,
+  RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
 
@@ -929,4 +935,52 @@ export function formatConflictValue(field: string, value: unknown, board: Board)
   } catch {
     return String(value);
   }
+}
+
+export function defaultBoardFormScope(
+  initialBoard?: Pick<Board, "scope"> | null,
+): typeof BoardScope.Type {
+  return initialBoard?.scope ?? "personal";
+}
+
+export function isBoardScopeValid(
+  scope: typeof BoardScope.Type,
+  projectId: ProjectId | null,
+): boolean {
+  return scope !== "workspace" || projectId !== null;
+}
+
+export function buildBoardRunConfig(input: {
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly usingExistingThread: boolean;
+  readonly selectedThreadId: ThreadId | null;
+  readonly useWorktree: boolean;
+  readonly baseRef: string;
+  readonly startFromOrigin: boolean;
+  readonly selectedProjectId: ProjectId | null;
+  readonly instructions: string;
+}): BoardRunConfig {
+  const trimmedBaseRef = input.baseRef.trim();
+  const trimmedInstructions = input.instructions.trim();
+  return {
+    modelSelection: input.modelSelection,
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+    useWorktree: input.usingExistingThread ? false : input.useWorktree,
+    ...(!input.usingExistingThread && input.useWorktree && trimmedBaseRef
+      ? { baseRef: trimmedBaseRef }
+      : {}),
+    ...(!input.usingExistingThread && input.useWorktree && input.startFromOrigin
+      ? { startFromOrigin: true }
+      : {}),
+    ...(!input.usingExistingThread && input.selectedProjectId !== null
+      ? { projectId: input.selectedProjectId }
+      : {}),
+    ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
+    ...(input.usingExistingThread && input.selectedThreadId !== null
+      ? { threadId: input.selectedThreadId }
+      : {}),
+  };
 }
