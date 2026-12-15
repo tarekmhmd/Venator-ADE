@@ -75,6 +75,8 @@ export interface BoardTaskDetailSheetProps {
   readonly projects: ReadonlyArray<BoardProjectOption>;
   readonly otherBoardsCount: number;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancellingRun: boolean;
   readonly onClose: () => void;
   readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onUpdateTask: (taskId: BoardTaskId, patch: BoardTaskPatch) => Promise<boolean>;
@@ -88,6 +90,8 @@ export interface BoardTaskDetailSheetProps {
   readonly onTransferTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
   readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
 }
 
 function TaskDetailContent({
@@ -101,6 +105,8 @@ function TaskDetailContent({
   projects,
   otherBoardsCount,
   readOnly,
+  canRun,
+  cancellingRun,
   onSelectTask,
   onUpdateTask,
   onMoveTask,
@@ -113,6 +119,8 @@ function TaskDetailContent({
   onTransferTask,
   onDeleteTask,
   onOpenThread,
+  onRunTask,
+  onCancelRun,
 }: Omit<BoardTaskDetailSheetProps, "open" | "onClose" | "task"> & {
   readonly task: BoardTask;
 }) {
@@ -653,7 +661,11 @@ function TaskDetailContent({
           task={task}
           environmentId={environmentId}
           readOnly={readOnly}
+          canRun={canRun}
+          cancelling={cancellingRun}
           onOpenThread={onOpenThread}
+          onRunTask={onRunTask}
+          onCancelRun={onCancelRun}
         />
 
         {/* Custom Fields */}
@@ -1237,6 +1249,8 @@ export function BoardTaskDetailSheet(props: BoardTaskDetailSheetProps) {
             projects={props.projects}
             otherBoardsCount={props.otherBoardsCount}
             readOnly={props.readOnly}
+            canRun={props.canRun}
+            cancellingRun={props.cancellingRun}
             onSelectTask={props.onSelectTask}
             onUpdateTask={props.onUpdateTask}
             onMoveTask={props.onMoveTask}
@@ -1249,6 +1263,8 @@ export function BoardTaskDetailSheet(props: BoardTaskDetailSheetProps) {
             onTransferTask={props.onTransferTask}
             onDeleteTask={props.onDeleteTask}
             onOpenThread={props.onOpenThread}
+            onRunTask={props.onRunTask}
+            onCancelRun={props.onCancelRun}
           />
         ) : null}
       </SheetPopup>
