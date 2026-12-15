@@ -3,6 +3,7 @@ import {
   BoardId,
   BoardVersionConflict,
   GithubProjectsRpcError,
+  GithubProjectsSyncRpcError,
   PositiveInt,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -11,10 +12,13 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   boardErrorMessage,
   boardFailureMessage,
+  boardSyncErrorMessage,
   extractBoardError,
   extractBoardVersionConflict,
   extractGithubProjectsRpcError,
+  extractGithubProjectsSyncRpcError,
   githubProjectsFailureMessage,
+  githubProjectsSyncFailureMessage,
 } from "./boards.ts";
 
 const SAMPLE_BOARD_ID = BoardId.make("00000000-0000-4000-8000-000000000001");
@@ -62,5 +66,50 @@ describe("boards error helpers", () => {
     expect(githubProjectsFailureMessage(Cause.fail(unauth))).toContain("Sign in to GitHub");
     expect(githubProjectsFailureMessage(Cause.fail(forbidden))).toContain("read:project");
     expect(githubProjectsFailureMessage(Cause.fail(rateLimited))).toContain("rate limit");
+  });
+
+  it("extracts GitHub sync RPC errors including retryAt and sync error codes", () => {
+    const authExpired = new GithubProjectsSyncRpcError({
+      code: "unauthenticated",
+      message: "Token expired",
+    });
+    const missingScope = new GithubProjectsSyncRpcError({
+      code: "missing-scope",
+      message: "Missing project scope",
+    });
+    const rateLimited = new GithubProjectsSyncRpcError({
+      code: "rate-limited",
+      message: "Rate limit exceeded",
+      retryAt: "2026-12-15T12:00:00.000Z",
+    });
+    const readOnly = new GithubProjectsSyncRpcError({
+      code: "read-only",
+      message: "Read-only board",
+    });
+
+    const extractedRateLimit = extractGithubProjectsSyncRpcError(Cause.fail(rateLimited));
+    expect(extractedRateLimit?.code).toBe("rate-limited");
+    expect(extractedRateLimit?.retryAt).toBe("2026-12-15T12:00:00.000Z");
+    expect(githubProjectsSyncFailureMessage(Cause.fail(authExpired))).toContain("expired");
+    expect(githubProjectsSyncFailureMessage(Cause.fail(missingScope))).toContain("project scope");
+    expect(githubProjectsSyncFailureMessage(Cause.fail(rateLimited))).toContain("rate limit");
+    expect(githubProjectsSyncFailureMessage(Cause.fail(readOnly))).toContain("Read-only");
+    expect(boardSyncErrorMessage("auth-expired")).toContain("expired");
+    expect(boardSyncErrorMessage("missing-scope")).toContain("project scope");
+    expect(boardSyncErrorMessage("rate-limited")).toContain("retry time");
+    expect(boardSyncErrorMessage("conflict")).toContain("conflicts");
+  });
+
+  it("formats run-not-allowed and already-linked errors", () => {
+    const runDenied = new BoardError({ reason: "run-not-allowed" });
+    const alreadyLinked = new GithubProjectsRpcError({
+      code: "already-linked",
+      message: "Already linked",
+      existingBoardId: SAMPLE_BOARD_ID,
+      existingBoardName: "Sprint Board",
+    });
+
+    expect(boardErrorMessage(runDenied)).toContain("not allowed");
+    expect(githubProjectsFailureMessage(Cause.fail(alreadyLinked))).toContain("Sprint Board");
   });
 });
