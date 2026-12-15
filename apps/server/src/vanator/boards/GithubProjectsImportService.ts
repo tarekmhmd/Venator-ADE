@@ -27,6 +27,7 @@ import * as Schema from "effect/Schema";
 
 import * as SourceControlBuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
 import * as BoardService from "./BoardService.ts";
+import * as BoardSyncRepository from "./BoardSyncRepository.ts";
 import {
   buildImportedBoard,
   findStatusField,
@@ -63,7 +64,10 @@ const isRateLimitError = Schema.is(GithubProjectsRateLimitError);
 const isValidationError = Schema.is(GithubProjectsValidationError);
 
 function errorCode(error: unknown): GithubProjectsRpcError["code"] {
-  if (isAuthError(error)) return error.reason === "forbidden" ? "forbidden" : "unauthenticated";
+  if (isAuthError(error)) {
+    if (error.reason === "insufficient-scope") return "insufficient-scope";
+    return error.reason === "forbidden" ? "forbidden" : "unauthenticated";
+  }
   if (isNotFoundError(error)) return "not-found";
   if (isRateLimitError(error)) return "rate-limited";
   if (isValidationError(error)) return "validation";
@@ -111,6 +115,7 @@ function toItemPreview(item: GithubProjectItem, statusFieldId: string | null) {
 
 export const make = Effect.gen(function* () {
   const boardService = yield* BoardService.BoardService;
+  const syncRepo = yield* BoardSyncRepository.make;
   const drivers = yield* SourceControlBuiltInDrivers.SourceControlDrivers;
 
   // The GitHub driver owns the credential and quota state, so Projects reads go through it.
@@ -190,13 +195,31 @@ export const make = Effect.gen(function* () {
       }),
 
       importProject: Effect.fn("GithubProjectsImportService.importProject")(function* (input) {
-        const client = yield* resolveClient(input.host);
+        const host = (input.host ?? "github.com").trim().toLowerCase() || "github.com";
+        const client = yield* resolveClient(host);
         const projectId = yield* resolveProjectId(client, input);
+        const existing = yield* syncRepo.findBoardByGithubProject(projectId, host).pipe(
+          Effect.mapError(
+            () =>
+              new GithubProjectsRpcError({
+                code: "board-error",
+                message: "Failed to check for existing linked board.",
+              }),
+          ),
+        );
+        if (existing !== null) {
+          return yield* new GithubProjectsRpcError({
+            code: "already-linked",
+            message: `GitHub project is already linked to board "${existing.name}" (${existing.id}).`,
+            existingBoardId: existing.id,
+            existingBoardName: existing.name,
+          });
+        }
         const structure = yield* call(() => client.getProjectStructure(projectId));
         const items = yield* call(() => client.listProjectItems(projectId));
         const now = DateTime.formatIso(yield* DateTime.now);
-        const { detail, skippedItemCount } = yield* Effect.try({
-          try: () => buildImportedBoard({ request: input, structure, items, now }),
+        const { detail, skippedItemCount, syncItems, unsupportedFields } = yield* Effect.try({
+          try: () => buildImportedBoard({ request: input, structure, items, now, host }),
           catch: mapGithubError,
         });
         const created = yield* boards
@@ -205,6 +228,38 @@ export const make = Effect.gen(function* () {
             Effect.mapError(
               (error) =>
                 new GithubProjectsRpcError({ code: "board-error", message: error.message }),
+            ),
+          );
+        const mode =
+          created.board.source === "github-sync"
+            ? "sync"
+            : created.board.source === "github-readonly"
+              ? "readonly"
+              : "import";
+        yield* syncRepo
+          .initializeImportedBoard({
+            state: {
+              boardId: created.board.id,
+              mode,
+              lastSyncedAt: now,
+              cursor: null,
+              status: "idle",
+              queue: [],
+              conflicts: [],
+            },
+            meta: BoardSyncRepository.defaultBoardSyncMeta({
+              unsupportedFields,
+              projectUpdatedAt: structure.project.updatedAt,
+            }),
+            items: syncItems,
+          })
+          .pipe(
+            Effect.mapError(
+              () =>
+                new GithubProjectsRpcError({
+                  code: "board-error",
+                  message: "Failed to persist initial sync state for imported board.",
+                }),
             ),
           );
         return {
