@@ -73,6 +73,11 @@ export interface SourceControlDriverInstance {
   readonly isRepositoryStarred?: (host: string, repository: string) => Effect.Effect<boolean>;
   /** Stars `repository` as the server's account on `host`; false when the forge refused. */
   readonly starRepository?: (host: string, repository: string) => Effect.Effect<boolean>;
+  /** Runs one GraphQL document on `host` under the driver's shared credential and quota. */
+  readonly graphql?: (
+    host: string,
+    call: { readonly query: string; readonly variables?: Readonly<Record<string, unknown>> },
+  ) => Effect.Effect<{ readonly status: number; readonly body: unknown }, Error>;
 }
 
 /** What the server gives every driver. A driver builds anything else it needs itself. */
