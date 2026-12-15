@@ -199,12 +199,14 @@ describe("GithubProjectsImportService", () => {
   it.effect("previews project structure, suggested columns, and imports into BoardService", () => {
     const respond: Handler = (call) => {
       if (call.query.includes("ProjectStructureById")) {
+        const requestedId = String(call.variables?.projectId ?? "PVT_kwDOA1");
         return {
           status: 200,
           body: {
             data: {
               node: {
                 ...sampleProjectNode,
+                id: requestedId,
                 fields: sampleFields,
                 views: sampleViews,
               },
@@ -214,12 +216,13 @@ describe("GithubProjectsImportService", () => {
         };
       }
       if (call.query.includes("ProjectItemsPage")) {
+        const requestedId = String(call.variables?.projectId ?? "PVT_kwDOA1");
         return {
           status: 200,
           body: {
             data: {
               node: {
-                id: "PVT_kwDOA1",
+                id: requestedId,
                 items: sampleItems,
               },
               rateLimit: { limit: 5000, cost: 1, remaining: 4996, resetAt: "2026-01-01T01:00:00Z" },
@@ -249,6 +252,11 @@ describe("GithubProjectsImportService", () => {
       expect(imported.importedTaskCount).toBe(1);
       expect(imported.skippedItemCount).toBe(2);
       expect(imported.board.source).toBe("github-import");
+      expect(imported.board.githubLink?.projectId).toBe("PVT_kwDOA1");
+      expect(imported.board.githubLink?.owner).toBe("acme");
+      expect(imported.board.githubLink?.host).toBe("github.com");
+      expect(imported.board.githubLink?.statusFieldId).toBe("PVTF_status");
+      expect(Object.keys(imported.board.githubLink?.columnOptionMap ?? {})).toHaveLength(3);
       expect(imported.board.columns.some((c) => c.name === "Needs Triage")).toBe(true);
 
       const boards = (yield* BoardService.BoardService).forSession(session);
@@ -263,8 +271,13 @@ describe("GithubProjectsImportService", () => {
       );
       expect(yield* boards.activity({ boardId: imported.board.id })).toHaveLength(1);
 
+      const duplicate = yield* Effect.flip(svc.importProject({ projectId: "PVT_kwDOA1" }));
+      expect(duplicate.code).toBe("already-linked");
+      expect(duplicate.existingBoardId).toBe(imported.board.id);
+      expect(duplicate.existingBoardName).toBe("Platform Roadmap");
+
       const readonly = yield* svc.importProject({
-        projectId: "PVT_kwDOA1",
+        projectId: "PVT_kwDOA2",
         source: "github-readonly",
         includeArchivedItems: true,
       });

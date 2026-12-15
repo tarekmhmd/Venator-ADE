@@ -1,6 +1,7 @@
 export * from "./baseSchemas.ts";
 export * from "./boards.ts";
 export * from "./boardsExecution.ts";
+export * from "./boardsSync.ts";
 export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";

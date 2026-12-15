@@ -165,6 +165,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as BoardExecutionService from "./vanator/boards/BoardExecutionService.ts";
 import * as BoardService from "./vanator/boards/BoardService.ts";
 import * as GithubProjectsImportService from "./vanator/boards/GithubProjectsImportService.ts";
+import * as GithubProjectsSyncService from "./vanator/boards/GithubProjectsSyncService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -2079,6 +2080,7 @@ export const layerWsRpc = (
       const boardRuns = yield* BoardExecutionService.BoardExecutionService;
       const githubProjects =
         (yield* GithubProjectsImportService.GithubProjectsImportService).forSession(currentSession);
+      const githubProjectsSync = yield* GithubProjectsSyncService.GithubProjectsSyncService;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -3247,6 +3249,11 @@ export const layerWsRpc = (
         [WS_METHODS.boardsRunTask]: (input) => boardRuns.runTask(currentSession.subject, input),
         [WS_METHODS.boardsRunReady]: (input) => boardRuns.runReady(currentSession.subject, input),
         [WS_METHODS.boardsRunCancel]: (input) => boardRuns.cancelRun(currentSession.subject, input),
+        [WS_METHODS.boardsGithubSync]: (input) => githubProjectsSync.sync(input),
+        [WS_METHODS.boardsGithubStatus]: (input) => githubProjectsSync.status(input),
+        [WS_METHODS.boardsGithubResolveConflict]: (input) =>
+          githubProjectsSync.resolveConflict(input),
+        [WS_METHODS.boardsGithubSetSyncMode]: (input) => githubProjectsSync.setSyncMode(input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

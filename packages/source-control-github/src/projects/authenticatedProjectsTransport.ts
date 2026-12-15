@@ -1,5 +1,6 @@
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -71,8 +72,33 @@ export const makeProjectsGraphQl = Effect.gen(function* () {
     Effect.catchTags({
       GitHubApiAuthenticationError: () =>
         Effect.succeed<GitHubProjectsTransportResult>({ status: 401, body: null }),
-      GitHubApiRateLimitError: () =>
-        Effect.succeed<GitHubProjectsTransportResult>({ status: 429, body: null }),
+      GitHubApiRateLimitError: (error) =>
+        Effect.succeed<GitHubProjectsTransportResult>({
+          status: 429,
+          body:
+            error.retryAt === undefined
+              ? null
+              : {
+                  retryAtMs: error.retryAt,
+                  rateLimit: {
+                    limit: 0,
+                    remaining: 0,
+                    resetAt: DateTime.formatIso(DateTime.makeUnsafe(error.retryAt)),
+                  },
+                },
+        }),
+      SourceControlRateLimitPausedError: (error) =>
+        Effect.succeed<GitHubProjectsTransportResult>({
+          status: 429,
+          body: {
+            retryAtMs: error.retryAt,
+            rateLimit: {
+              limit: 0,
+              remaining: 0,
+              resetAt: DateTime.formatIso(DateTime.makeUnsafe(error.retryAt)),
+            },
+          },
+        }),
     }),
   );
 });

@@ -72,6 +72,7 @@ import * as PolicyCheckpoint from "../vanator/policy/PolicyCheckpoint.ts";
 import * as BoardExecutionService from "../vanator/boards/BoardExecutionService.ts";
 import * as BoardService from "../vanator/boards/BoardService.ts";
 import * as GithubProjectsImportService from "../vanator/boards/GithubProjectsImportService.ts";
+import * as GithubProjectsSyncService from "../vanator/boards/GithubProjectsSyncService.ts";
 import * as VanatorStore from "../vanator/policy/VanatorStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -484,6 +485,10 @@ export const layerProduction = Layer.mergeAll(
     Layer.provideMerge(layerVanatorStoreProvided),
   ),
   GithubProjectsImportService.layer.pipe(
+    Layer.provide(BoardService.layer),
+    Layer.provideMerge(layerVanatorStoreProvided),
+  ),
+  GithubProjectsSyncService.layer.pipe(
     Layer.provide(BoardService.layer),
     Layer.provideMerge(layerVanatorStoreProvided),
   ),

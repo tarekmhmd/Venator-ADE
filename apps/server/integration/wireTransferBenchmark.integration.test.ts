@@ -191,6 +191,7 @@ import * as ReviewService from "../src/review/ReviewService.ts";
 import * as BoardTest from "../src/vanator/boards/BoardService.testkit.ts";
 import * as BoardExecutionService from "../src/vanator/boards/BoardExecutionService.ts";
 import * as GithubProjectsImportService from "../src/vanator/boards/GithubProjectsImportService.ts";
+import * as GithubProjectsSyncService from "../src/vanator/boards/GithubProjectsSyncService.ts";
 import * as ScheduledTasks from "../src/scheduledTasks/ScheduledTaskService.ts";
 import * as SecretCheck from "../src/secrets/SecretCheck.ts";
 import * as SecretRequests from "../src/secrets/SecretRequests.ts";
@@ -1388,6 +1389,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(GithubProjectsImportService.GithubProjectsImportService)({
           forSession: () => ({}) as never,
         }),
+        Layer.mock(GithubProjectsSyncService.GithubProjectsSyncService)({}),
         Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
         Workflows.layerDisabled,
         Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
