@@ -189,6 +189,7 @@ import * as ResourceAttribution from "../src/resourceTelemetry/ResourceAttributi
 import * as ResourceTelemetry from "../src/resourceTelemetry/ResourceTelemetry.ts";
 import * as ReviewService from "../src/review/ReviewService.ts";
 import * as BoardTest from "../src/vanator/boards/BoardService.testkit.ts";
+import * as BoardExecutionService from "../src/vanator/boards/BoardExecutionService.ts";
 import * as GithubProjectsImportService from "../src/vanator/boards/GithubProjectsImportService.ts";
 import * as ScheduledTasks from "../src/scheduledTasks/ScheduledTaskService.ts";
 import * as SecretCheck from "../src/secrets/SecretCheck.ts";
@@ -1383,6 +1384,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
           getDiffPreview: () => Effect.succeed(reviewDiffFixture),
         }),
         BoardTest.layer,
+        Layer.mock(BoardExecutionService.BoardExecutionService)({}),
         Layer.mock(GithubProjectsImportService.GithubProjectsImportService)({
           forSession: () => ({}) as never,
         }),
