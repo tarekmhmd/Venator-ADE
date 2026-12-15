@@ -10,6 +10,7 @@ import {
   PositiveInt,
   ProjectId,
   ThreadId,
+  isOrchestrationV2WorkActive,
   managedRuntimeModeDenial,
   type BoardDetail,
   type BoardExecutionInput,
@@ -18,7 +19,10 @@ import {
   type BoardTask,
   type RunId,
 } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  turnItemUpdateCanEndBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -95,11 +99,12 @@ export class BoardExecutionService extends Context.Service<
 
 const storage = () => new BoardError({ reason: "storage" });
 const isBoardError = Schema.is(BoardError);
+const isThreadNotFound = Schema.is(ThreadManagementService.ThreadManagementThreadNotFoundError);
 function errorMessage(error: unknown) {
   return error instanceof Error && error.message ? error.message : "The agent could not start.";
 }
 
-export const make = Effect.gen(function* () {
+const makeWithFollower = Effect.gen(function* () {
   const sql = yield* VanatorDatabase;
   const boards = yield* BoardService.BoardService;
   const launcher = yield* ThreadLaunchService.ThreadLaunchService;
@@ -131,6 +136,10 @@ export const make = Effect.gen(function* () {
 
   const dropRun = (taskId: BoardTaskId) =>
     sql`DELETE FROM board_runs WHERE task_id = ${taskId}`.pipe(Effect.mapError(storage));
+
+  for (const run of yield* allRuns.pipe(Effect.orElseSucceed((): ReadonlyArray<BoardRun> => []))) {
+    if (ACTIVE.has(run.state) && run.threadId) followed.add(run.threadId);
+  }
 
   const detailOrNull = (boardId: BoardId) =>
     session("board")
@@ -207,7 +216,7 @@ export const make = Effect.gen(function* () {
         runs: [own],
       } = yield* threads
         .getProjectThreadRecords({ projectId: shell.projectId, threadId }, ["runs"], {
-          scheduledRunMessageId: messageIdOf(run),
+          runForMessageId: messageIdOf(run),
         })
         .pipe(Effect.mapError(storage));
       status = own?.status ?? "queued";
@@ -274,6 +283,7 @@ export const make = Effect.gen(function* () {
     const text = boardRunPrompt(detail, task, config.instructions);
     const dispatch = Effect.gen(function* () {
       if (config.threadId) {
+        followed.add(config.threadId);
         yield* threads.sendToThread({
           projectId,
           commandId,
@@ -298,7 +308,13 @@ export const make = Effect.gen(function* () {
         interactionMode: config.interactionMode,
         workspaceStrategy: inPlace
           ? { type: "root" }
-          : { type: "worktree", baseRef: config.baseRef ?? "HEAD" },
+          : {
+              type: "worktree",
+              baseRef: config.baseRef ?? "HEAD",
+              ...(config.startFromOrigin === undefined
+                ? {}
+                : { startFromOrigin: config.startFromOrigin }),
+            },
         initialMessage: { messageId, text, attachments: [] },
         createdBy: "user",
         creationSource: "server",
@@ -422,26 +438,59 @@ export const make = Effect.gen(function* () {
     const run = (yield* allRuns).find((r) => r.taskId === taskId && r.boardId === boardId);
     if (!run || !ACTIVE.has(run.state)) return { queued: [], skipped: [] };
     if (run.threadId) {
+      const cancelCommandId = CommandId.make(`board-cancel:${taskId}:${run.attempt}`);
       // In a shared thread, stop only this task's turn, never someone else's.
+      let threadDeleted = false;
       const own = run.config.threadId
-        ? (yield* threads
+        ? yield* threads
             .getProjectThreadRecords(
               { projectId: run.projectId, threadId: run.threadId },
               ["runs"],
-              { scheduledRunMessageId: messageIdOf(run) },
+              { runForMessageId: messageIdOf(run) },
             )
-            .pipe(Effect.mapError(storage))).runs[0]
+            .pipe(
+              Effect.map((records) => records.runs[0]),
+              Effect.catchIf(isThreadNotFound, () => {
+                threadDeleted = true;
+                return Effect.undefined;
+              }),
+              Effect.mapError(storage),
+            )
         : undefined;
-      if (!run.config.threadId || own) {
+      if (!threadDeleted && (!run.config.threadId || own)) {
         yield* threads
           .interruptThread({
             projectId: run.projectId,
-            commandId: CommandId.make(`board-cancel:${taskId}:${run.attempt}`),
+            commandId: cancelCommandId,
             threadId: run.threadId,
             ...(own ? { runId: own.id } : {}),
             reason: "Cancelled from the board.",
           })
-          .pipe(Effect.mapError(storage));
+          .pipe(
+            Effect.catchIf(isThreadNotFound, () => {
+              threadDeleted = true;
+              return Effect.void;
+            }),
+            Effect.mapError(storage),
+          );
+      }
+      if (!threadDeleted && !run.config.threadId) {
+        yield* threads
+          .stopDelegatedTasks({
+            threadId: run.threadId,
+            commandId: cancelCommandId,
+            reason: "Cancelled from the board.",
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not stop delegated tasks for cancelled board run.", {
+                boardId,
+                taskId,
+                threadId: run.threadId,
+                error,
+              }),
+            ),
+          );
       }
     }
     yield* settle({ ...run, actor, state: "cancelled" });
@@ -452,7 +501,7 @@ export const make = Effect.gen(function* () {
   const command = <A, E>(program: Effect.Effect<A, E>) =>
     turn.withPermit(program).pipe(Effect.tap(() => tick));
 
-  return BoardExecutionService.of({
+  const service = BoardExecutionService.of({
     tick,
     runTask: Effect.fn("BoardExecutionService.runTask")(function* (actor, input) {
       return yield* command(
@@ -467,16 +516,33 @@ export const make = Effect.gen(function* () {
       return yield* command(cancel(actor, input));
     }),
   });
+
+  return {
+    service,
+    isFollowed: (threadId: ThreadId) => followed.has(threadId),
+  };
 });
+
+export const make = makeWithFollower.pipe(Effect.map(({ service }) => service));
 
 export const layer = Layer.effect(
   BoardExecutionService,
   Effect.gen(function* () {
-    const service = yield* make;
+    const { service, isFollowed } = yield* makeWithFollower;
     const boards = yield* BoardService.BoardService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const threadChanges = threads.streamDomainEvents.pipe(
-      Stream.filter((event) => RELEVANT_EVENTS.has(event.type)),
+      Stream.filter((event) => {
+        if (!isFollowed(event.threadId)) return false;
+        if (RELEVANT_EVENTS.has(event.type)) return true;
+        if (event.type === "turn-item.updated") {
+          return turnItemUpdateCanEndBackgroundWork(event.payload);
+        }
+        if (event.type === "subagent.updated") {
+          return !isOrchestrationV2WorkActive(event.payload.status);
+        }
+        return false;
+      }),
     );
     // Board changes matter too: moving a dependency to Done unblocks what waits on it.
     const boardChanges = boards
