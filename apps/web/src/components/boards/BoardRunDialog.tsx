@@ -65,7 +65,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
-import { canRetryTaskExecution } from "./boards.logic";
+import { buildBoardRunConfig, canRetryTaskExecution } from "./boards.logic";
 
 export type BoardRunDialogTarget =
   | { readonly mode: "task"; readonly task: BoardTask }
@@ -220,19 +220,18 @@ export function BoardRunDialog({
     setSubmitting(true);
     setErrorMessage(null);
 
-    const trimmedBaseRef = baseRef.trim();
-    const trimmedInstructions = instructions.trim();
-    const sharedConfig = {
+    const { threadId: _threadId, ...sharedConfig } = buildBoardRunConfig({
       modelSelection: activeSelection,
       runtimeMode,
       interactionMode,
-      useWorktree: usingExistingThread ? false : useWorktree,
-      ...(!usingExistingThread && useWorktree && trimmedBaseRef ? { baseRef: trimmedBaseRef } : {}),
-      ...(!usingExistingThread && selectedProjectId !== null
-        ? { projectId: selectedProjectId }
-        : {}),
-      ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
-    };
+      usingExistingThread,
+      selectedThreadId,
+      useWorktree,
+      baseRef,
+      startFromOrigin,
+      selectedProjectId,
+      instructions,
+    });
 
     if (target.mode === "task") {
       const config: BoardRunConfig = {
@@ -530,83 +529,114 @@ export function BoardRunDialog({
                 </div>
               ) : null}
 
-              <div className="flex flex-col gap-1">
-                <Label>
-                  <T>Runtime mode</T>
-                </Label>
-                <Select
-                  disabled={submitting}
-                  value={runtimeMode}
-                  onValueChange={(value) => {
-                    if (
-                      value === "approval-required" ||
-                      value === "auto-accept-edits" ||
-                      value === "auto" ||
-                      value === "full-access"
-                    ) {
-                      setRuntimeMode(value);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm">
-                    <SelectValue>{selectedRuntimeOption?.label ?? runtimeMode}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {resolvedRuntimeOptions.map((option) => (
-                      <SelectItem
-                        key={option.mode}
-                        value={option.mode}
-                        disabled={option.disabledReason !== undefined}
-                      >
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                {selectedRuntimeOption?.disabledReason ? (
-                  <p className="text-xs text-destructive">{selectedRuntimeOption.disabledReason}</p>
-                ) : selectedRuntimeOption ? (
-                  <p className="text-xs text-muted-foreground">
-                    {selectedRuntimeOption.description}
-                  </p>
-                ) : null}
-              </div>
+              {!usingExistingThread ? (
+                <>
+                  <div className="flex flex-col gap-1">
+                    <Label>
+                      <T>Runtime mode</T>
+                    </Label>
+                    <Select
+                      disabled={submitting}
+                      value={runtimeMode}
+                      onValueChange={(value) => {
+                        if (
+                          value === "approval-required" ||
+                          value === "auto-accept-edits" ||
+                          value === "auto" ||
+                          value === "full-access"
+                        ) {
+                          setRuntimeMode(value);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm">
+                        <SelectValue>{selectedRuntimeOption?.label ?? runtimeMode}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {resolvedRuntimeOptions.map((option) => (
+                          <SelectItem
+                            key={option.mode}
+                            value={option.mode}
+                            disabled={option.disabledReason !== undefined}
+                          >
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                    {selectedRuntimeOption?.disabledReason ? (
+                      <p className="text-xs text-destructive">
+                        {selectedRuntimeOption.disabledReason}
+                      </p>
+                    ) : selectedRuntimeOption ? (
+                      <p className="text-xs text-muted-foreground">
+                        {selectedRuntimeOption.description}
+                      </p>
+                    ) : null}
+                  </div>
 
-              <div className="flex flex-col gap-1">
-                <Label>
-                  <T>Interaction mode</T>
-                </Label>
-                <Select
-                  disabled={submitting}
-                  value={interactionMode}
-                  onValueChange={(value) => {
-                    if (value === "default" || value === "plan") {
-                      setInteractionMode(value);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm">
-                    <SelectValue>
-                      {interactionMode === "plan" ? <T>Plan mode</T> : <T>Default</T>}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="default">
-                      <T>Default</T>
-                    </SelectItem>
-                    <SelectItem value="plan">
-                      <T>Plan mode</T>
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {interactionMode === "plan" ? (
-                    <T>Ask the agent to propose a plan before editing files.</T>
-                  ) : (
-                    <T>Allow the agent to work directly on the task.</T>
-                  )}
-                </p>
-              </div>
+                  <div className="flex flex-col gap-1">
+                    <Label>
+                      <T>Interaction mode</T>
+                    </Label>
+                    <Select
+                      disabled={submitting}
+                      value={interactionMode}
+                      onValueChange={(value) => {
+                        if (value === "default" || value === "plan") {
+                          setInteractionMode(value);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm">
+                        <SelectValue>
+                          {interactionMode === "plan" ? <T>Plan mode</T> : <T>Default</T>}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="default">
+                          <T>Default</T>
+                        </SelectItem>
+                        <SelectItem value="plan">
+                          <T>Plan mode</T>
+                        </SelectItem>
+                      </SelectPopup>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {interactionMode === "plan" ? (
+                        <T>Ask the agent to propose a plan before editing files.</T>
+                      ) : (
+                        <T>Allow the agent to work directly on the task.</T>
+                      )}
+                    </p>
+                  </div>
+                </>
+              ) : selectedThread ? (
+                <div className="col-span-full flex flex-wrap items-center gap-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      <T>Runtime mode</T>:
+                    </span>
+                    <Badge size="sm" variant="secondary">
+                      {resolvedRuntimeOptions.find(
+                        (option) => option.mode === selectedThread.runtimeMode,
+                      )?.label ?? selectedThread.runtimeMode}
+                    </Badge>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      <T>Interaction mode</T>:
+                    </span>
+                    <Badge size="sm" variant="secondary">
+                      {selectedThread.interactionMode === "plan" ? (
+                        <T>Plan mode</T>
+                      ) : (
+                        <T>Default</T>
+                      )}
+                    </Badge>
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             {/* Isolated worktree and base ref */}
