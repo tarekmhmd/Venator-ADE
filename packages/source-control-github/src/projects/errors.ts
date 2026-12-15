@@ -94,6 +94,7 @@ export function sanitizeErrorCause(
 export const GithubProjectsAuthFailureReason = Schema.Literals([
   "unauthenticated",
   "forbidden",
+  "insufficient-scope",
   "host-disabled",
   "missing-cli",
 ]);
@@ -112,6 +113,8 @@ export class GithubProjectsAuthError extends Schema.TaggedError<GithubProjectsAu
     switch (this.reason) {
       case "forbidden":
         return `GitHub denied access during ${this.operation} on ${this.host}. Ensure the credential has project and repo scopes.`;
+      case "insufficient-scope":
+        return `GitHub credential for ${this.host} is missing the required project scope during ${this.operation}.`;
       case "host-disabled":
         return `GitHub host ${this.host} is disabled in settings.`;
       case "missing-cli":
