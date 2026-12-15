@@ -9,6 +9,8 @@ import {
   BoardFailure,
   BoardInputs,
   BoardResults,
+  GithubProjectsAuthorizeInput,
+  GithubProjectsAuthorizeResult,
   GithubProjectsDiscoverInput,
   GithubProjectsDiscoverResult,
   GithubProjectsImportInput,
@@ -776,6 +778,7 @@ export const WS_METHODS = {
   boardsUndo: "boards.undo",
   boardsSubscribe: "boards.subscribe",
   boardsGithubDiscover: "boards.github.discover",
+  boardsGithubAuthorize: "boards.github.authorize",
   boardsGithubPreview: "boards.github.preview",
   boardsGithubImport: "boards.github.import",
   boardsRunTask: "boards.run.task",
@@ -2885,6 +2888,11 @@ const boardRpcs = [
   Rpc.make(WS_METHODS.boardsGithubDiscover, {
     payload: GithubProjectsDiscoverInput,
     success: GithubProjectsDiscoverResult,
+    error: GithubProjectsRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubAuthorize, {
+    payload: GithubProjectsAuthorizeInput,
+    success: GithubProjectsAuthorizeResult,
     error: GithubProjectsRpcError,
   }),
   Rpc.make(WS_METHODS.boardsGithubPreview, {
