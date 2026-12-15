@@ -494,6 +494,11 @@ export function createBoardEnvironmentAtoms<R, E>(
       tag: WS_METHODS.boardsGithubDiscover,
       scheduler: commandScheduler,
     }),
+    githubAuthorize: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boards:github-authorize",
+      tag: WS_METHODS.boardsGithubAuthorize,
+      scheduler: commandScheduler,
+    }),
     githubPreview: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boards:github-preview",
       tag: WS_METHODS.boardsGithubPreview,
