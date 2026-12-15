@@ -76,6 +76,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  KanbanIcon,
   LayoutPanelLeftIcon,
   MessageSquareDashedIcon,
   LinkIcon,
@@ -616,7 +617,10 @@ function OpenCommandPaletteDialog(props: {
     workspaceRoot:
       activeCopyThreadOrDraft?.worktreePath ?? activeCopyProject?.workspaceRoot ?? null,
     thread:
-      pathname === "/pull-requests" || pathname === "/issues" || !activeThread
+      pathname === "/pull-requests" ||
+      pathname === "/issues" ||
+      pathname === "/boards" ||
+      !activeThread
         ? null
         : {
             threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
@@ -2115,6 +2119,17 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:boards",
+    searchTerms: ["boards", "board", "kanban", "tasks", "roadmap", "table", "project"],
+    title: gt`Open boards`,
+    icon: <KanbanIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/boards" });
+    },
+  });
 
   actionItems.push({
     kind: "action",

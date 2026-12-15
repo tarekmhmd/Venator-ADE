@@ -4,6 +4,7 @@ import {
   BotIcon,
   DownloadIcon,
   ImageIcon,
+  KanbanIcon,
   KeyboardIcon,
   LayoutGridIcon,
   PaletteIcon,
@@ -16,7 +17,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { openImportThreadsDialog } from "./ImportThreadsDialog";
-import { useCloseAppModal } from "./sidebar/mainAppLocation";
+import { useCloseAppModal, useNavigateToMainApp } from "./sidebar/mainAppLocation";
 import { canSwitchWindows, WindowSwitcherMenu } from "./WindowSwitcherMenu";
 
 type RailDestination = {
@@ -37,8 +38,16 @@ export function CustomizationRail() {
   const navigate = useNavigate();
   const location = useLocation();
   const closeAppModal = useCloseAppModal();
+  const navigateToMainApp = useNavigateToMainApp();
 
   const destinations: RailDestination[] = [
+    {
+      id: "boards",
+      label: gt({ context: "activity bar link to project boards" })`Boards`,
+      icon: <KanbanIcon className="size-4" />,
+      to: "/boards",
+      match: (pathname) => pathname === "/boards",
+    },
     {
       id: "background",
       label: gt`Background`,
@@ -104,6 +113,10 @@ export function CustomizationRail() {
   const goToDestination = (destination: RailDestination) => {
     const active = destination.match(currentPath, currentHash);
     if (active) {
+      if (destination.to === "/boards") {
+        void navigateToMainApp();
+        return;
+      }
       // The active icon only exists inside Settings; clicking it leaves for the page that opened it.
       void closeAppModal();
       return;
