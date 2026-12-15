@@ -49,6 +49,8 @@ export class BoardService extends Context.Service<
   BoardService,
   {
     readonly forSession: (session: Session) => Operations;
+    /** Publishes the board refresh event after server-side background/sync writes. */
+    readonly notifyChange: () => Effect.Effect<void>;
   }
 >()("t3/vanator/boards/BoardService") {}
 
@@ -401,6 +403,10 @@ const make = Effect.gen(function* () {
       }, commit),
     };
   };
-  return BoardService.of({ forSession });
+  const notifyChange = Effect.fn("BoardService.notifyChange")(function* () {
+    yield* PubSub.publish(changes, signal);
+  });
+
+  return BoardService.of({ forSession, notifyChange });
 });
 export const layer = Layer.effect(BoardService, make);
