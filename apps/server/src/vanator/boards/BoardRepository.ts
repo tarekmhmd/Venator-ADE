@@ -4,22 +4,39 @@ import {
   BoardActivityId,
   BoardDetail,
   BoardError,
+  BoardId,
   BoardSyncState,
+  BoardTaskId,
   BoardVersionConflict,
   PositiveInt,
-  type BoardId,
-  type BoardTaskId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { VanatorDatabase } from "../policy/VanatorStore.ts";
+import { BoardSyncMeta, SyncItemContentType, SyncItemSnapshot } from "./BoardSyncRepository.ts";
+
+const UndoSyncItem = Schema.Struct({
+  boardId: BoardId,
+  taskId: BoardTaskId,
+  githubItemId: Schema.NullOr(Schema.String),
+  githubContentId: Schema.NullOr(Schema.String),
+  contentType: SyncItemContentType,
+  issueState: Schema.NullOr(Schema.String),
+  baseSnapshot: SyncItemSnapshot,
+  baseHash: Schema.String,
+  remoteUpdatedAt: Schema.NullOr(Schema.String),
+  lastSyncedAt: Schema.String,
+  deletedLocally: Schema.Boolean,
+});
 
 const UndoEntry = Schema.Struct({
   detail: BoardDetail,
   expected: Schema.NullOr(PositiveInt),
   activity: Schema.optionalKey(Schema.Array(BoardActivity)),
   sync: Schema.optionalKey(BoardSyncState),
+  syncMeta: Schema.optionalKey(BoardSyncMeta),
+  syncItems: Schema.optionalKey(Schema.Array(UndoSyncItem)),
 });
 const undoJson = Schema.fromJsonString(Schema.NonEmptyArray(UndoEntry));
 const encodeUndo = Schema.encodeEffect(undoJson);
@@ -28,8 +45,24 @@ const decodeBoard = Schema.decodeUnknownEffect(Schema.fromJsonString(Board));
 const decodeDetail = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardDetail));
 const decodeActivity = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardActivity));
 const decodeSync = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardSyncState));
+const decodeSyncMeta = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardSyncMeta));
+const decodeSnapshot = Schema.decodeUnknownEffect(Schema.fromJsonString(SyncItemSnapshot));
+const decodeContentType = Schema.decodeUnknownEffect(SyncItemContentType);
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type Row = { readonly data: string };
+type SyncItemDbRow = {
+  readonly board_id: string;
+  readonly task_id: string;
+  readonly github_item_id: string | null;
+  readonly github_content_id: string | null;
+  readonly content_type: string;
+  readonly issue_state: string | null;
+  readonly base_snapshot: string;
+  readonly base_hash: string;
+  readonly remote_updated_at: string | null;
+  readonly last_synced_at: string;
+  readonly deleted_locally: number;
+};
 
 function diff<T extends { readonly id: string }>(
   before: ReadonlyArray<T>,
@@ -198,11 +231,47 @@ export const make = Effect.gen(function* () {
     ];
     if (deleted) {
       const [row] = yield* sql<Row>`SELECT data FROM board_sync_state WHERE board_id=${id}`;
+      const [metaRow] = yield* sql<Row>`SELECT data FROM board_sync_meta WHERE board_id=${id}`;
+      const itemRows = yield* sql<SyncItemDbRow>`
+        SELECT
+          board_id,
+          task_id,
+          github_item_id,
+          github_content_id,
+          content_type,
+          issue_state,
+          base_snapshot,
+          base_hash,
+          remote_updated_at,
+          last_synced_at,
+          deleted_locally
+        FROM board_sync_items
+        WHERE board_id = ${id}
+      `;
+      const syncItems = yield* Effect.forEach(itemRows, (itemRow) =>
+        Effect.gen(function* () {
+          return {
+            boardId: BoardId.make(itemRow.board_id),
+            taskId: BoardTaskId.make(itemRow.task_id),
+            githubItemId: itemRow.github_item_id,
+            githubContentId: itemRow.github_content_id,
+            contentType: yield* decodeContentType(itemRow.content_type),
+            issueState: itemRow.issue_state,
+            baseSnapshot: yield* decodeSnapshot(itemRow.base_snapshot),
+            baseHash: itemRow.base_hash,
+            remoteUpdatedAt: itemRow.remote_updated_at,
+            lastSyncedAt: itemRow.last_synced_at,
+            deletedLocally: itemRow.deleted_locally !== 0,
+          };
+        }),
+      );
       entries[0] = {
         detail,
         expected: null,
         activity: yield* activity(id),
         ...(row ? { sync: yield* decodeSync(row.data) } : {}),
+        ...(metaRow ? { syncMeta: yield* decodeSyncMeta(metaRow.data) } : {}),
+        ...(syncItems.length > 0 ? { syncItems } : {}),
       };
     }
     if (destination) entries.push({ detail: destination, expected: destination.board.version + 1 });
@@ -220,7 +289,14 @@ export const make = Effect.gen(function* () {
     const entries = yield* decodeUndo(row.data);
     const restored: Array<Board> = [];
     // Remove a transferred task at its destination before restoring the original id.
-    for (const { detail, expected, activity: events, sync } of entries.toReversed()) {
+    for (const {
+      detail,
+      expected,
+      activity: events,
+      sync,
+      syncMeta,
+      syncItems,
+    } of entries.toReversed()) {
       const boardId = detail.board.id;
       const [current] = yield* sql<{
         version: number;
@@ -264,6 +340,38 @@ export const make = Effect.gen(function* () {
         }
       if (sync)
         yield* sql`INSERT INTO board_sync_state(board_id,data) VALUES(${boardId},${yield* encode(sync)})`;
+      if (syncMeta)
+        yield* sql`INSERT INTO board_sync_meta(board_id,data) VALUES(${boardId},${yield* encode(syncMeta)})`;
+      for (const item of syncItems ?? []) {
+        yield* sql`
+          INSERT INTO board_sync_items(
+            board_id,
+            task_id,
+            github_item_id,
+            github_content_id,
+            content_type,
+            issue_state,
+            base_snapshot,
+            base_hash,
+            remote_updated_at,
+            last_synced_at,
+            deleted_locally
+          )
+          VALUES (
+            ${boardId},
+            ${item.taskId},
+            ${item.githubItemId},
+            ${item.githubContentId},
+            ${item.contentType},
+            ${item.issueState},
+            ${yield* encode(item.baseSnapshot)},
+            ${item.baseHash},
+            ${item.remoteUpdatedAt},
+            ${item.lastSyncedAt},
+            ${item.deletedLocally ? 1 : 0}
+          )
+        `;
+      }
       restored.unshift(board);
     }
     yield* sql`DELETE FROM board_undo WHERE session=${session}`;
