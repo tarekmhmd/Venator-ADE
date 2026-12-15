@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { AuthSessionId, SourceControlProviderKind } from "@t3tools/contracts";
 import type { GitHubProjectsTransportCall } from "@t3tools/source-control-github/projects";
 import * as Effect from "effect/Effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 
 import * as SourceControlBuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
@@ -25,6 +26,7 @@ function makeTestLayer(handler: Handler) {
   return GithubProjectsImportService.layer.pipe(
     Layer.provideMerge(BoardTest.layer),
     Layer.provide(Layer.succeed(SourceControlBuiltInDrivers.SourceControlDrivers, drivers)),
+    Layer.provide(NodeServices.layer),
   );
 }
 
