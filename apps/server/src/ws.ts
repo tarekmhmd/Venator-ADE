@@ -3244,6 +3244,7 @@ export const layerWsRpc = (
         [WS_METHODS.boardsUndo]: (input) => boards.undo(input),
         [WS_METHODS.boardsSubscribe]: () => boards.subscribe(),
         [WS_METHODS.boardsGithubDiscover]: (input) => githubProjects.discover(input),
+        [WS_METHODS.boardsGithubAuthorize]: (input) => githubProjects.authorize(input),
         [WS_METHODS.boardsGithubPreview]: (input) => githubProjects.preview(input),
         [WS_METHODS.boardsGithubImport]: (input) => githubProjects.importProject(input),
         [WS_METHODS.boardsRunTask]: (input) => boardRuns.runTask(currentSession.subject, input),
