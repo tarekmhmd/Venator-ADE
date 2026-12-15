@@ -31,6 +31,10 @@ export const SyncItemSnapshot = Schema.Struct({
     BoardFieldId,
     Schema.Union([Schema.String, Schema.Finite, Schema.Null]),
   ),
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
+  assigneeLogin: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  repo: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  unreconciledFields: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type SyncItemSnapshot = typeof SyncItemSnapshot.Type;
 
@@ -235,21 +239,44 @@ export const make = Effect.gen(function* () {
     `;
   });
 
+  const writeImportedBoardSyncData = Effect.fn("BoardSyncRepository.writeImportedBoardSyncData")(
+    function* (input: {
+      readonly state: BoardSyncState;
+      readonly meta: BoardSyncMeta;
+      readonly items: ReadonlyArray<SyncItemRecord>;
+    }) {
+      yield* saveState(input.state);
+      yield* saveMeta(input.state.boardId, input.meta);
+      for (const item of input.items) {
+        yield* upsertItem(item);
+      }
+    },
+  );
+
   const initializeImportedBoard = Effect.fn("BoardSyncRepository.initializeImportedBoard")(
     function* (input: {
       readonly state: BoardSyncState;
       readonly meta: BoardSyncMeta;
       readonly items: ReadonlyArray<SyncItemRecord>;
     }) {
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* saveState(input.state);
-          yield* saveMeta(input.state.boardId, input.meta);
-          for (const item of input.items) {
-            yield* upsertItem(item);
-          }
-        }),
-      );
+      yield* sql.withTransaction(writeImportedBoardSyncData(input));
+    },
+  );
+
+  const resetStaleSyncingStates = Effect.fn("BoardSyncRepository.resetStaleSyncingStates")(
+    function* () {
+      const rows = yield* sql<DataRow>`
+        SELECT data FROM board_sync_state
+        WHERE json_extract(data, '$.status') = 'syncing'
+      `;
+      for (const row of rows) {
+        const state = yield* decodeSyncState(row.data);
+        yield* saveState({
+          ...state,
+          status: state.conflicts.length > 0 ? "conflict" : "idle",
+        });
+      }
+      return rows.length;
     },
   );
 
@@ -305,7 +332,9 @@ export const make = Effect.gen(function* () {
     listItems,
     upsertItem,
     markItemDeletedLocally,
+    writeImportedBoardSyncData,
     initializeImportedBoard,
+    resetStaleSyncingStates,
     findBoardByGithubProject,
     listAutoSyncBoards,
   };
