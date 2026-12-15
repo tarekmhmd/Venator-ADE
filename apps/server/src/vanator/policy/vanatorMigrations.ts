@@ -5,12 +5,14 @@ import Migration0001 from "./migrations/001_Initial.ts";
 import Migration0002 from "./migrations/002_SensitiveOrigins.ts";
 import Migration0003 from "./migrations/003_ToolGrants.ts";
 import Migration0004 from "./migrations/004_Boards.ts";
+import Migration0006 from "./migrations/006_BoardRuns.ts";
 
 const migrationEntries = [
   [1, "Initial", Migration0001],
   [2, "SensitiveOrigins", Migration0002],
   [3, "ToolGrants", Migration0003],
   [4, "Boards", Migration0004],
+  [6, "BoardRuns", Migration0006],
 ] as const;
 
 const loader = Migrator.fromRecord(
