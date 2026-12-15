@@ -46,6 +46,8 @@ import {
   BOARD_COLUMN_COLORS,
   BOARD_COLUMN_ROLES,
   BOARD_PRIORITIES,
+  defaultBoardFormScope,
+  isBoardScopeValid,
   sortColumnsByOrder,
   type BoardViewMode,
 } from "./boards.logic";
@@ -83,7 +85,9 @@ export function BoardFormDialog({
   const [name, setName] = useState(initialBoard?.name ?? "");
   const [description, setDescription] = useState(initialBoard?.description ?? "");
   const [color, setColor] = useState(initialBoard?.color ?? BOARD_COLUMN_COLORS[1]!);
-  const [scope, setScope] = useState<typeof BoardScope.Type>(initialBoard?.scope ?? "workspace");
+  const [scope, setScope] = useState<typeof BoardScope.Type>(() =>
+    defaultBoardFormScope(initialBoard),
+  );
   const [projectId, setProjectId] = useState<ProjectId | null>(initialBoard?.projectId ?? null);
   const [defaultView, setDefaultView] = useState<BoardViewMode>(
     initialBoard?.defaultView ?? "kanban",
@@ -91,9 +95,11 @@ export function BoardFormDialog({
   const [pinned, setPinned] = useState(initialBoard?.pinned ?? false);
   const [favorite, setFavorite] = useState(initialBoard?.favorite ?? false);
 
+  const scopeValid = isBoardScopeValid(scope, projectId);
+
   const handleSave = async () => {
     const trimmed = name.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || !scopeValid) return;
     const ok = await onSubmit({
       name: trimmed,
       description,
@@ -209,6 +215,9 @@ export function BoardFormDialog({
                   onValueChange={(value) => {
                     if (value === "personal" || value === "workspace" || value === "global") {
                       setScope(value);
+                      if (value === "workspace" && projectId === null && projects.length > 0) {
+                        setProjectId(projects[0]!.id);
+                      }
                     }
                   }}
                 >
@@ -321,7 +330,10 @@ export function BoardFormDialog({
           <DialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>
           </DialogClose>
-          <Button disabled={busy || name.trim().length === 0} onClick={() => void handleSave()}>
+          <Button
+            disabled={busy || name.trim().length === 0 || !scopeValid}
+            onClick={() => void handleSave()}
+          >
             {mode === "create" ? <T>Create</T> : <T>Save changes</T>}
           </Button>
         </DialogFooter>
