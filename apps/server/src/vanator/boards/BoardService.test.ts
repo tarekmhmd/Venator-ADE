@@ -356,4 +356,57 @@ describe("Boards", () => {
       expect(yield* api.list({})).toHaveLength(1);
     }).pipe(Effect.provide(BoardTest.layer)),
   );
+
+  it.effect(
+    "rejects executionMapping targets with role done and never auto-moves tasks into done",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* VanatorDatabase;
+        const api = yield* service;
+        const { board } = yield* api.create({ name: "No Auto Done" });
+        const todoColumn = board.columns.find((c) => c.role === "todo")!;
+        const reviewColumn = board.columns.find((c) => c.role === "review")!;
+        const doneColumn = board.columns.find((c) => c.role === "done")!;
+
+        const badUpdate = yield* Effect.flip(
+          api.update({
+            ...ref(board),
+            patch: { executionMapping: { "awaiting-review": doneColumn.id } },
+          }),
+        );
+        expect(badUpdate).toMatchObject({ _tag: "BoardError", reason: "invalid-position" });
+
+        const badRole = yield* Effect.flip(
+          api.updateColumn({
+            ...ref(board),
+            columnId: reviewColumn.id,
+            patch: { role: "done" },
+          }),
+        );
+        expect(badRole).toMatchObject({ _tag: "BoardError", reason: "invalid-position" });
+
+        const created = yield* api.createTask({
+          ...ref(board),
+          columnId: todoColumn.id,
+          title: "Never auto-done",
+        });
+        const taskId = created.taskIds[0]!;
+
+        // Simulate a legacy row whose executionMapping points to a done column.
+        yield* sql`
+          UPDATE boards
+          SET data = json_set(data, '$.executionMapping."awaiting-review"', ${doneColumn.id})
+          WHERE id = ${board.id}
+        `;
+        yield* api.recordExecution({
+          boardId: board.id,
+          taskId,
+          state: "awaiting-review",
+        });
+        const detail = yield* api.get({ boardId: board.id });
+        const task = detail.tasks.find((t) => t.id === taskId)!;
+        expect(task.executionState).toBe("awaiting-review");
+        expect(task.columnId).toBe(todoColumn.id);
+      }).pipe(Effect.provide(BoardTest.layer)),
+  );
 });
