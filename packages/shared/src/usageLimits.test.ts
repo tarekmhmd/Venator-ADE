@@ -14,6 +14,8 @@ import {
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
   collectHttpQuotaSources,
+  collectAccountRoster,
+  groupAccountRosterByDriver,
   collectLimitAccounts,
   collectLimitPools,
   elapsedShare,
@@ -1231,5 +1233,62 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("collectAccountRoster", () => {
+  const env = EnvironmentId.make("env-a");
+  const presentations = (providers: ServerProvider[]) =>
+    new Map([[env, { entry: { target: { label: "Local" } }, serverConfig: { providers } }]]);
+
+  it("keeps two instances signed in as the same account as separate rows", () => {
+    const rows = collectAccountRoster(
+      presentations([
+        provider({
+          instanceId: ProviderInstanceId.make("antigravity"),
+          driver: ProviderDriverKind.make("antigravity"),
+          auth: { status: "authenticated", email: "a@example.com" },
+          usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] },
+        }),
+        provider({
+          instanceId: ProviderInstanceId.make("antigravity_2"),
+          driver: ProviderDriverKind.make("antigravity"),
+          auth: { status: "authenticated", email: "a@example.com" },
+          usageLimits: {
+            checkedAt: "2026-09-03T11:00:00.000Z",
+            windows: [],
+            unavailable: { reason: "probeFailed" },
+          },
+        }),
+      ]),
+    );
+    expect(rows.map((row) => [row.instanceId, row.usage.kind])).toEqual([
+      ["antigravity", "windows"],
+      ["antigravity_2", "failed"],
+    ]);
+    expect(groupAccountRosterByDriver(rows)).toHaveLength(1);
+  });
+
+  it("lists an authenticated provider that exposes no usage instead of omitting it", () => {
+    const [row] = collectAccountRoster(
+      presentations([
+        provider({
+          instanceId: ProviderInstanceId.make("kiro"),
+          driver: ProviderDriverKind.make("kiro"),
+          auth: { status: "authenticated", email: "k@example.com" },
+        }),
+      ]),
+    );
+    expect(row?.usage).toEqual({ kind: "notReported" });
+    expect(row?.authStatus).toBe("authenticated");
+  });
+
+  it.each([
+    [{ enabled: false }, "disabled"],
+    [{ installed: false }, "notInstalled"],
+    [{ auth: { status: "unauthenticated" } }, "signedOut"],
+  ] as const)("explains an inactive instance %#", (overrides, kind) => {
+    const [row] = collectAccountRoster(presentations([provider({ ...overrides })]));
+    expect(row?.usage.kind).toBe(kind);
   });
 });
