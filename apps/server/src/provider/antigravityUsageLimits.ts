@@ -35,7 +35,18 @@ const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+const NOT_ELIGIBLE_MESSAGE =
+  "Google reports this account is not eligible for Antigravity. Verify the account with Google to see its limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
+
+class AntigravityUsageReadError extends Schema.TaggedError<AntigravityUsageReadError>()(
+  "AntigravityUsageReadError",
+  { exitCode: Schema.Number },
+) {
+  override get message() {
+    return `agy usage exited with code ${this.exitCode}`;
+  }
+}
 
 const UsageBucket = Schema.Struct({
   id: Schema.String,
@@ -221,26 +232,38 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    return yield* Effect.logWarning("Antigravity usage read failed.", {
-      exitCode: Number(exitCode),
-    }).pipe(
-      Effect.as(
-        makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
-      ),
-    );
+    // Google's rejection is permanent for the account, so report it as is instead of retrying.
+    if (
+      /not eligible for antigravity|eligibility check failed/i.test(
+        `${stderr.text}\n${stdout.text}`,
+      )
+    ) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: NOT_ELIGIBLE_MESSAGE,
+      });
+    }
+    return yield* new AntigravityUsageReadError({ exitCode: Number(exitCode) });
   });
 
   return {
+    // Instances probe at the same time and the CLI refreshes its own token copy, so one read can
+    // fail transiently (a locked token file, a slow start). Retry once before reporting failure.
     probe: read.pipe(
       Effect.scoped,
       Effect.timeout("30 seconds"),
-      Effect.catch(() =>
-        Effect.map(DateTime.now, (now) =>
-          makeUnavailableUsageLimits({
-            checkedAt: DateTime.formatIso(now),
-            reason: "probeFailed",
-            message: FAILED_MESSAGE,
-          }),
+      Effect.retry({ times: 1 }),
+      Effect.catch((cause) =>
+        Effect.logWarning("Antigravity usage read failed.", { cause }).pipe(
+          Effect.flatMap(() => DateTime.now),
+          Effect.map((now) =>
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+          ),
         ),
       ),
     ),
