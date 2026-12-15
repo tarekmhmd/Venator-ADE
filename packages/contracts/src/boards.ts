@@ -378,7 +378,7 @@ export const BoardInputs = {
     ...Struct.pick(BoardCustomField.fields, ["name", "type", "options"]),
   }),
   deleteField: Schema.Struct({ ...write, id: BoardFieldId }),
-  activity: Schema.Struct({ boardId: BoardId, taskId: BoardTaskId }),
+  activity: Schema.Struct({ boardId: BoardId, taskId: Schema.optionalKey(BoardTaskId) }),
   comment: Schema.Struct({ ...task, text: TrimmedNonEmptyString }),
   undo: Schema.Struct({ boardId: BoardId }),
   subscribe: empty,
@@ -466,3 +466,142 @@ export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
 }
 export const BoardFailure = Schema.Union([BoardError, BoardVersionConflict]);
 export type BoardFailure = typeof BoardFailure.Type;
+
+export const GithubProjectOwnerSummary = Schema.Struct({
+  kind: Schema.Literals(["user", "organization"]),
+  login: Schema.String,
+});
+export type GithubProjectOwnerSummary = typeof GithubProjectOwnerSummary.Type;
+
+export const GithubProjectDiscoveryItem = Schema.Struct({
+  id: Schema.String,
+  number: Schema.Number,
+  title: Schema.String,
+  url: Schema.String,
+  closed: Schema.Boolean,
+  shortDescription: Schema.NullOr(Schema.String),
+  owner: GithubProjectOwnerSummary,
+});
+export type GithubProjectDiscoveryItem = typeof GithubProjectDiscoveryItem.Type;
+
+export const GithubOrganizationDiscoveryItem = Schema.Struct({
+  id: Schema.String,
+  login: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  avatarUrl: Schema.NullOr(Schema.String),
+});
+export type GithubOrganizationDiscoveryItem = typeof GithubOrganizationDiscoveryItem.Type;
+
+export const GithubProjectsDiscoverInput = Schema.Struct({
+  host: Schema.optionalKey(TrimmedNonEmptyString),
+  ownerLogin: Schema.optionalKey(TrimmedNonEmptyString),
+  includeOrganizations: Schema.optionalKey(Schema.Boolean),
+});
+export type GithubProjectsDiscoverInput = typeof GithubProjectsDiscoverInput.Type;
+
+export const GithubProjectsDiscoverResult = Schema.Struct({
+  projects: Schema.Array(GithubProjectDiscoveryItem),
+  organizations: Schema.Array(GithubOrganizationDiscoveryItem),
+});
+export type GithubProjectsDiscoverResult = typeof GithubProjectsDiscoverResult.Type;
+
+export const GithubProjectsPreviewInput = Schema.Struct({
+  host: Schema.optionalKey(TrimmedNonEmptyString),
+  projectId: Schema.optionalKey(TrimmedNonEmptyString),
+  ownerLogin: Schema.optionalKey(TrimmedNonEmptyString),
+  projectNumber: Schema.optionalKey(PositiveInt),
+  includeItems: Schema.optionalKey(Schema.Boolean),
+  maxItems: Schema.optionalKey(PositiveInt),
+});
+export type GithubProjectsPreviewInput = typeof GithubProjectsPreviewInput.Type;
+
+export const GithubProjectFieldOptionPreview = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  color: Schema.String,
+  description: Schema.NullOr(Schema.String),
+});
+
+export const GithubProjectFieldPreview = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  kind: Schema.String,
+  options: Schema.optionalKey(Schema.Array(GithubProjectFieldOptionPreview)),
+});
+
+export const GithubProjectViewPreview = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  number: Schema.Number,
+  layout: Schema.Literals(["board", "table", "roadmap", "unknown"]),
+});
+
+export const GithubProjectSuggestedColumn = Schema.Struct({
+  optionId: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  role: BoardColumnRole,
+});
+
+export const GithubProjectItemPreview = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  type: Schema.Literals(["issue", "pull_request", "draft_issue", "redacted"]),
+  url: Schema.NullOr(Schema.String),
+  state: Schema.NullOr(Schema.String),
+  number: Schema.NullOr(Schema.Number),
+  repositoryNameWithOwner: Schema.NullOr(Schema.String),
+  statusOptionId: Schema.NullOr(Schema.String),
+  statusName: Schema.NullOr(Schema.String),
+  assignees: Schema.Array(Schema.String),
+  labels: Schema.Array(Schema.String),
+});
+
+export const GithubProjectsPreviewResult = Schema.Struct({
+  project: GithubProjectDiscoveryItem,
+  fields: Schema.Array(GithubProjectFieldPreview),
+  views: Schema.Array(GithubProjectViewPreview),
+  suggestedStatusFieldId: Schema.NullOr(Schema.String),
+  suggestedColumns: Schema.Array(GithubProjectSuggestedColumn),
+  items: Schema.Array(GithubProjectItemPreview),
+  totalItemCount: NonNegativeInt,
+});
+export type GithubProjectsPreviewResult = typeof GithubProjectsPreviewResult.Type;
+
+export const GithubProjectsImportInput = Schema.Struct({
+  host: Schema.optionalKey(TrimmedNonEmptyString),
+  projectId: Schema.optionalKey(TrimmedNonEmptyString),
+  ownerLogin: Schema.optionalKey(TrimmedNonEmptyString),
+  projectNumber: Schema.optionalKey(PositiveInt),
+  boardName: Schema.optionalKey(Name),
+  scope: Schema.optionalKey(BoardScope),
+  projectIdRef: Schema.optionalKey(ProjectId),
+  source: Schema.optionalKey(Schema.Literals(["github-import", "github-readonly"])),
+  statusFieldId: Schema.optionalKey(TrimmedNonEmptyString),
+  includeArchivedItems: Schema.optionalKey(Schema.Boolean),
+});
+export type GithubProjectsImportInput = typeof GithubProjectsImportInput.Type;
+
+export const GithubProjectsImportResult = Schema.Struct({
+  board: Board,
+  importedTaskCount: NonNegativeInt,
+  skippedItemCount: NonNegativeInt,
+  columnCount: NonNegativeInt,
+});
+export type GithubProjectsImportResult = typeof GithubProjectsImportResult.Type;
+
+export class GithubProjectsRpcError extends Schema.TaggedError<GithubProjectsRpcError>()(
+  "GithubProjectsRpcError",
+  {
+    code: Schema.Literals([
+      "unauthenticated",
+      "forbidden",
+      "not-found",
+      "rate-limited",
+      "validation",
+      "transport",
+      "board-error",
+    ]),
+    message: Schema.String,
+  },
+) {}
