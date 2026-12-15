@@ -49,7 +49,10 @@ type Operations = {
 } & {
   readonly subscribe: () => Stream.Stream<BoardChange>;
   /** Saves an already-built board in one transaction. Server-side only, not an RPC. */
-  readonly importBoard: (detail: BoardDetail) => Effect.Effect<BoardResult<"create">, BoardFailure>;
+  readonly importBoard: <E = never>(
+    detail: BoardDetail,
+    afterSave?: Effect.Effect<void, E>,
+  ) => Effect.Effect<BoardResult<"create">, BoardFailure>;
   /**
    * Writes what an agent run did to a task. Server-side only, not an RPC. It takes no
    * version, and is allowed on read-only boards, where it never moves the card.
@@ -267,7 +270,10 @@ const make = Effect.gen(function* () {
       create: Effect.fn("BoardService.create")(function* (input: BoardInput<"create">) {
         return yield* saveNew(createBoard(input, DateTime.formatIso(yield* DateTime.now)));
       }, commit),
-      importBoard: Effect.fn("BoardService.importBoard")(function* (detail: BoardDetail) {
+      importBoard: Effect.fn("BoardService.importBoard")(function* <E = never>(
+        detail: BoardDetail,
+        afterSave?: Effect.Effect<void, E>,
+      ) {
         const result = yield* saveNew(detail);
         for (const task of detail.tasks) {
           yield* repo.append({
@@ -279,6 +285,7 @@ const make = Effect.gen(function* () {
             createdAt: task.createdAt,
           });
         }
+        if (afterSave) yield* afterSave;
         return result;
       }, commit),
       recordExecution: Effect.fn("BoardService.recordExecution")(
@@ -292,12 +299,18 @@ const make = Effect.gen(function* () {
           const stateChanged = input.state !== task.executionState;
           const editor = new BoardEditor(original, DateTime.formatIso(yield* DateTime.now));
           const target = original.board.executionMapping[input.state];
+          const targetColumn = target
+            ? original.board.columns.find((column) => column.id === target)
+            : undefined;
           yield* domain(() => {
             // Only a change of state moves the card, so a person can move it back.
+            // Agent runs never auto-move a task into a Done column.
             if (
               original.board.source !== "github-readonly" &&
               stateChanged &&
               target &&
+              targetColumn &&
+              targetColumn.role !== "done" &&
               target !== task.columnId
             )
               editor.move([task.id], target);
