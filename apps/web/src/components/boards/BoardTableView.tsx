@@ -6,6 +6,8 @@ import type {
   BoardPriority,
   BoardTask,
   BoardTaskId,
+  EnvironmentId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
@@ -15,7 +17,10 @@ import {
   CopyIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
+  RotateCcwIcon,
+  SquareIcon,
   Trash2Icon,
 } from "lucide-react";
 import { Fragment } from "react";
@@ -27,15 +32,18 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import {
-  BoardExecutionStateBadge,
   BoardPriorityBadge,
+  BoardTaskCardExecutionSlot,
   useBoardExecutionStateLabel,
   useBoardPriorityLabel,
 } from "./BoardPresenters";
 import {
   BOARD_PRIORITIES,
+  canRetryTaskExecution,
   formatEstimateMinutes,
   groupTasks,
+  isTaskExecutionActive,
+  isTaskInDoneColumn,
   sortColumnsByOrder,
   type BoardGroupBy,
   type BoardReadinessEntry,
@@ -44,6 +52,7 @@ import {
 } from "./boards.logic";
 
 export interface BoardTableViewProps {
+  readonly environmentId: EnvironmentId;
   readonly board: Board;
   readonly tasks: ReadonlyArray<BoardTask>;
   readonly customFields: ReadonlyArray<BoardCustomField>;
@@ -54,6 +63,8 @@ export interface BoardTableViewProps {
   readonly selectedTaskId: BoardTaskId | null;
   readonly selectedTaskIds: ReadonlySet<BoardTaskId>;
   readonly readOnly: boolean;
+  readonly canRun: boolean;
+  readonly cancellingTaskId: BoardTaskId | null;
   readonly onChangeSort: (field: BoardSortField) => void;
   readonly onSelectTask: (taskId: BoardTaskId) => void;
   readonly onToggleTaskSelected: (taskId: BoardTaskId) => void;
@@ -62,6 +73,9 @@ export interface BoardTableViewProps {
   readonly onChangePriority: (taskId: BoardTaskId, priority: typeof BoardPriority.Type) => void;
   readonly onDuplicateTask: (task: BoardTask) => void;
   readonly onDeleteTask: (task: BoardTask) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  readonly onRunTask: (task: BoardTask) => void;
+  readonly onCancelRun: (task: BoardTask) => void;
   readonly onOpenCreateTask: (columnId?: BoardColumnId) => void;
 }
 
@@ -98,6 +112,7 @@ function SortableColumnHeader({
 }
 
 export function BoardTableView({
+  environmentId,
   board,
   tasks,
   customFields,
@@ -108,6 +123,8 @@ export function BoardTableView({
   selectedTaskId,
   selectedTaskIds,
   readOnly,
+  canRun,
+  cancellingTaskId,
   onChangeSort,
   onSelectTask,
   onToggleTaskSelected,
@@ -116,6 +133,9 @@ export function BoardTableView({
   onChangePriority,
   onDuplicateTask,
   onDeleteTask,
+  onOpenThread,
+  onRunTask,
+  onCancelRun,
   onOpenCreateTask,
 }: BoardTableViewProps) {
   const gt = useGT();
@@ -416,7 +436,17 @@ export function BoardTableView({
                           <span className="text-xs text-muted-foreground">{estimate || "-"}</span>
                         </TableCell>
                         <TableCell>
-                          <BoardExecutionStateBadge state={task.executionState} />
+                          <BoardTaskCardExecutionSlot
+                            board={board}
+                            task={task}
+                            readOnly={readOnly}
+                            environmentId={environmentId}
+                            canRun={canRun}
+                            cancelling={cancellingTaskId === task.id}
+                            onOpenThread={onOpenThread}
+                            onRunTask={onRunTask}
+                            onCancelRun={onCancelRun}
+                          />
                         </TableCell>
                         {customFields.map((field) => {
                           const raw = task.customFields[field.id];
@@ -451,6 +481,36 @@ export function BoardTableView({
                                     <T>Open details</T>
                                   </span>
                                 </MenuItem>
+                                {canRun &&
+                                board.archivedAt === null &&
+                                isTaskExecutionActive(task.executionState) ? (
+                                  <MenuItem
+                                    disabled={cancellingTaskId === task.id}
+                                    onClick={() => onCancelRun(task)}
+                                  >
+                                    <SquareIcon className="size-3.5" />
+                                    <span>
+                                      <T>Cancel run</T>
+                                    </span>
+                                  </MenuItem>
+                                ) : canRun &&
+                                  board.archivedAt === null &&
+                                  !isTaskInDoneColumn(board, task) ? (
+                                  <MenuItem onClick={() => onRunTask(task)}>
+                                    {canRetryTaskExecution(task.executionState) ? (
+                                      <RotateCcwIcon className="size-3.5" />
+                                    ) : (
+                                      <PlayIcon className="size-3.5" />
+                                    )}
+                                    <span>
+                                      {canRetryTaskExecution(task.executionState) ? (
+                                        <T>Retry run</T>
+                                      ) : (
+                                        <T>Run agent</T>
+                                      )}
+                                    </span>
+                                  </MenuItem>
+                                ) : null}
                                 <MenuItem onClick={() => onDuplicateTask(task)}>
                                   <CopyIcon className="size-3.5" />
                                   <span>
