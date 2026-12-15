@@ -88,7 +88,7 @@ export function BoardGithubImportDialog({
   const [boardName, setBoardName] = useState("");
   const [scope, setScope] = useState<typeof BoardScope.Type>("workspace");
   const [projectIdRef, setProjectIdRef] = useState<ProjectId | null>(null);
-  const [sourceMode, setSourceMode] = useState<"github-import" | "github-readonly">(
+  const [sourceMode, setSourceMode] = useState<"github-import" | "github-readonly" | "github-sync">(
     "github-import",
   );
   const [statusFieldId, setStatusFieldId] = useState<string>("");
@@ -472,7 +472,11 @@ export function BoardGithubImportDialog({
                     <Select
                       value={sourceMode}
                       onValueChange={(value) => {
-                        if (value === "github-import" || value === "github-readonly") {
+                        if (
+                          value === "github-import" ||
+                          value === "github-readonly" ||
+                          value === "github-sync"
+                        ) {
                           setSourceMode(value);
                         }
                       }}
@@ -481,6 +485,8 @@ export function BoardGithubImportDialog({
                         <SelectValue>
                           {sourceMode === "github-readonly" ? (
                             <T>Read-only mirror</T>
+                          ) : sourceMode === "github-sync" ? (
+                            <T>Two-way sync</T>
                           ) : (
                             <T>Editable snapshot</T>
                           )}
@@ -489,6 +495,9 @@ export function BoardGithubImportDialog({
                       <SelectPopup>
                         <SelectItem value="github-import">
                           <T>Editable snapshot</T>
+                        </SelectItem>
+                        <SelectItem value="github-sync">
+                          <T>Two-way sync</T>
                         </SelectItem>
                         <SelectItem value="github-readonly">
                           <T>Read-only mirror</T>
