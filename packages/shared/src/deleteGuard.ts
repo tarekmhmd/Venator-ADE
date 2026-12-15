@@ -77,7 +77,9 @@ export function hostDeleteGuardProbes(
       try {
         const stats = NodeFS.statSync(candidate);
         if (!stats.isFile() || stats.size > MAX_INSPECTED_SCRIPT_BYTES) return undefined;
-        return NodeFS.readFileSync(candidate, "utf8");
+        const text = NodeFS.readFileSync(candidate, "utf8");
+        // A binary reads as noise that matches nothing, which is not the same as harmless.
+        return text.includes("\0") ? undefined : text;
       } catch {
         return undefined;
       }
@@ -363,12 +365,17 @@ const SCRIPT_DELETE_RE =
 
 const MAX_INSPECTED_SCRIPT_BYTES = 256 * 1024;
 
+// fs-extra removers, and a forced `git clean` handed to a child process as separate arguments.
+const SCRIPT_INDIRECT_RE =
+  /\bemptyDir(?:Sync)?\b|\bfs(?:e|Extra)?\.remove(?:Sync)?\b|\bclean["']?\s*,\s*\[?\s*["']-[a-z]*f/;
+
 /** Whether a script's own text shows anything that removes files or hides what it runs. */
 const scriptTextMayDelete = (text: string): boolean =>
   hasDeleteSyntax(text) ||
   SCRIPT_DELETE_RE.test(text) ||
   JS_DELETE_RE.test(text) ||
   PYTHON_DELETE_RE.test(text) ||
+  SCRIPT_INDIRECT_RE.test(text) ||
   hasBase64EvalPayload(text);
 
 const normalizeVerb = (token: string): string => {
@@ -1682,14 +1689,22 @@ const DATA_ONLY_STEP_RE =
 const POWERSHELL_DATA_ONLY_STEP_RE = /^(?:select-string|write-output|write-host)(?=\s|$)/i;
 const DATA_SINK_STEP_RE =
   /^(?:head|tail|wc|sort|uniq|cat|grep|select-object|select-string)(?=\s|$)/i;
-// Arguments that make one of the commands above run or store something after all.
-const DATA_STEP_ESCAPE_RE =
-  /\s(?:--pre(?:-glob)?|--open-files-in-pager|-[A-Za-z]*O|-v)(?=[\s=]|$|\S)/;
-const HARMLESS_REDIRECT_RE = /2>&1|[12]?>\s*(?:\/dev\/null|\$null)/g;
+// Arguments that make one of the commands above run or write something after all.
+const DATA_STEP_ESCAPES: Readonly<Record<string, RegExp>> = {
+  rg: /\s--pre(?:-glob)?(?=[\s=]|$)/,
+  git: /\s(?:--open-files-in-pager|--output|--ext-diff|-[A-Za-z]*O)/,
+  printf: /\s-v/,
+  sort: /\s(?:--output|--compress-program|-[A-Za-z]*o)/,
+  // A second operand to uniq is a file it writes.
+  uniq: /\s[^-\s]/,
+};
+const HARMLESS_REDIRECT_RE = /(?:2>&1|[12]?>\s*(?:\/dev\/null|\$null))(?=$|[\s;&|])/g;
 
 /** True when the step cannot redirect, substitute, group, or chain: its text stays text. */
 function isInertStepText(raw: string, powerShell: boolean): boolean {
   if (raw.includes("$(") || raw.includes("`")) return false;
+  // An escaped quote would pair up wrongly below and in the step splitter.
+  if (/\\['"]/.test(raw)) return false;
   const quoted = powerShell ? /'[^']*'|"[^"]*"/g : /'[^']*'|"(?:\\.|[^"\\])*"/g;
   const outside = raw.replace(quoted, " ").replace(HARMLESS_REDIRECT_RE, " ");
   return !/['"<>(){};&|\n]/.test(outside);
@@ -1703,34 +1718,30 @@ function isDataOnlyStep(
   const raw = steps[index]!.raw.trim();
   const named =
     DATA_ONLY_STEP_RE.test(raw) || (powerShell && POWERSHELL_DATA_ONLY_STEP_RE.test(raw));
-  if (!named || !isInertStepText(raw, powerShell)) return false;
-  if (/^(?:rg|git|printf)\b/.test(raw) && DATA_STEP_ESCAPE_RE.test(raw)) return false;
+  if (!named || !isInertStepText(raw, powerShell) || hasDataStepEscape(raw)) return false;
   for (let next = index + 1; steps[next]?.receivedPipe; next += 1) {
     const sink = steps[next]!.raw.trim();
     if (!DATA_SINK_STEP_RE.test(sink) || !isInertStepText(sink, powerShell)) return false;
+    if (hasDataStepEscape(sink)) return false;
   }
   return true;
 }
 
-/** True when a file the heredoc writes is named again, so the same command may go on to run it. */
-function heredocTargetReused(openerLine: string, rest: string): boolean {
-  const targets = [
-    ...openerLine.matchAll(/>>?[ \t]*(['"]?)([^\s'"<>;&|]+)\1/g),
-    ...openerLine.matchAll(/\btee[ \t]+(?:-\S+[ \t]+)*(['"]?)([^\s'"<>;&|-][^\s'"<>;&|]*)\1/g),
-  ].map((match) => match[2]!);
-  return targets.some((target) => {
-    const name = target.slice(target.search(/[^/\\]*$/));
-    const runnable = SCRIPT_FILE_EXT_RE.test(name) || !name.includes(".");
-    return runnable && rest.split(name).length > 2;
-  });
+function hasDataStepEscape(raw: string): boolean {
+  const unquoted = raw.replace(/['"]/g, "");
+  const verb = /^\S+/.exec(unquoted)?.[0] ?? "";
+  return DATA_STEP_ESCAPES[verb]?.test(unquoted) === true;
 }
+
+// Commands that cannot run a file the same command has just written.
+const AFTER_HEREDOC_VERB_RE = /^(?:cat|tee|cd|mkdir|ls|wc|head|echo|grep|git)(?=\s|$)/;
 
 /**
  * Drops the body of a quoted heredoc that `cat` or `tee` only writes out, so file contents are
  * not judged as commands. Anything less certain is left as it was.
  */
 function stripDataHeredocs(command: string): string {
-  const openers: Array<string> = [];
+  let droppedDelete = false;
   let quote: "'" | '"' | null = null;
   let pending: { readonly tabs: boolean; readonly delimiter: string } | null = null;
   let lineStart = 0;
@@ -1757,7 +1768,6 @@ function stripDataHeredocs(command: string): string {
     } else if (ch === "\n") {
       if (pending) {
         if (BODY_MAY_RUN_RE.test(command.slice(lineStart, i))) return command;
-        openers.push(command.slice(lineStart, i));
         let next = i + 1;
         let closed = false;
         while (next <= command.length && !closed) {
@@ -1768,6 +1778,7 @@ function stripDataHeredocs(command: string): string {
           next = end + 1;
         }
         if (!closed) return command;
+        droppedDelete ||= scriptTextMayDelete(command.slice(i + 1, next));
         kept += command.slice(keptFrom, i + 1);
         keptFrom = Math.min(next, command.length);
         i = next - 1;
@@ -1778,7 +1789,14 @@ function stripDataHeredocs(command: string): string {
   }
   if (pending) return command;
   const stripped = kept + command.slice(keptFrom);
-  return openers.some((opener) => heredocTargetReused(opener, stripped)) ? command : stripped;
+  // Text that could delete is only dropped when nothing later in the command can run it.
+  const mayRunLater =
+    droppedDelete &&
+    splitCommandSteps(stripped).some((step) => {
+      const raw = step.raw.trim();
+      return raw.length > 0 && !AFTER_HEREDOC_VERB_RE.test(raw);
+    });
+  return mayRunLater ? command : stripped;
 }
 
 export function classifyDeleteCommand(input: DeleteGuardInput): DeleteGuardResult {
