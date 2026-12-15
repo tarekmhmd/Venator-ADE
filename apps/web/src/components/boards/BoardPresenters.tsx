@@ -303,7 +303,7 @@ export function BoardHeaderSyncSlot({ board, readOnly }: BoardHeaderSyncExtensio
           )}
         </span>
       </Badge>
-      {board.githubLink?.url ? (
+      {board.githubLink?.url && /^https?:\/\//i.test(board.githubLink.url) ? (
         <a
           href={board.githubLink.url}
           target="_blank"
