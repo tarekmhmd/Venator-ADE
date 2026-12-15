@@ -17,6 +17,7 @@ import {
   GithubProjectsPreviewResult,
   GithubProjectsRpcError,
 } from "./boards.ts";
+import { BoardExecutionInputs, BoardRunResult } from "./boardsExecution.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -766,6 +767,9 @@ export const WS_METHODS = {
   boardsGithubDiscover: "boards.github.discover",
   boardsGithubPreview: "boards.github.preview",
   boardsGithubImport: "boards.github.import",
+  boardsRunTask: "boards.run.task",
+  boardsRunReady: "boards.run.ready",
+  boardsRunCancel: "boards.run.cancel",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2877,6 +2881,21 @@ const boardRpcs = [
     payload: GithubProjectsImportInput,
     success: GithubProjectsImportResult,
     error: GithubProjectsRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsRunTask, {
+    payload: BoardExecutionInputs.runTask,
+    success: BoardRunResult,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsRunReady, {
+    payload: BoardExecutionInputs.runReady,
+    success: BoardRunResult,
+    error: boardRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsRunCancel, {
+    payload: BoardExecutionInputs.cancelRun,
+    success: BoardRunResult,
+    error: boardRpcError,
   }),
 ] as const;
 
