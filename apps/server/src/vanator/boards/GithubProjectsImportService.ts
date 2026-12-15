@@ -15,6 +15,7 @@ import {
   GithubProjectsNotFoundError,
   GithubProjectsRateLimitError,
   GithubProjectsValidationError,
+  redactGitHubTokens,
   toProjectsTransport,
   type GithubProjectItem,
   type GithubProjectSummary,
@@ -78,7 +79,10 @@ function mapGithubError(error: unknown): GithubProjectsRpcError {
   if (isRpcError(error)) return error;
   return new GithubProjectsRpcError({
     code: errorCode(error),
-    message: error instanceof Error ? error.message : "GitHub Projects request failed.",
+    message:
+      error instanceof Error
+        ? redactGitHubTokens(error.message)
+        : "GitHub Projects request failed.",
   });
 }
 
@@ -222,44 +226,38 @@ export const make = Effect.gen(function* () {
           try: () => buildImportedBoard({ request: input, structure, items, now, host }),
           catch: mapGithubError,
         });
+        const mode =
+          detail.board.source === "github-sync"
+            ? "sync"
+            : detail.board.source === "github-readonly"
+              ? "readonly"
+              : "import";
+        // Persist board rows and initial sync state/baselines in one transaction so a
+        // partial failure never leaves an already-linked board without sync records.
         const created = yield* boards
-          .importBoard(detail)
+          .importBoard(
+            detail,
+            syncRepo.writeImportedBoardSyncData({
+              state: {
+                boardId: detail.board.id,
+                mode,
+                lastSyncedAt: now,
+                cursor: null,
+                status: "idle",
+                queue: [],
+                conflicts: [],
+              },
+              meta: BoardSyncRepository.defaultBoardSyncMeta({
+                unsupportedFields,
+                projectUpdatedAt: structure.project.updatedAt,
+              }),
+              items: syncItems,
+            }),
+          )
           .pipe(
             Effect.mapError(
               (error) =>
                 new GithubProjectsRpcError({ code: "board-error", message: error.message }),
-            ),
-          );
-        const mode =
-          created.board.source === "github-sync"
-            ? "sync"
-            : created.board.source === "github-readonly"
-              ? "readonly"
-              : "import";
-        yield* syncRepo
-          .initializeImportedBoard({
-            state: {
-              boardId: created.board.id,
-              mode,
-              lastSyncedAt: now,
-              cursor: null,
-              status: "idle",
-              queue: [],
-              conflicts: [],
-            },
-            meta: BoardSyncRepository.defaultBoardSyncMeta({
-              unsupportedFields,
-              projectUpdatedAt: structure.project.updatedAt,
-            }),
-            items: syncItems,
-          })
-          .pipe(
-            Effect.mapError(
-              () =>
-                new GithubProjectsRpcError({
-                  code: "board-error",
-                  message: "Failed to persist initial sync state for imported board.",
-                }),
             ),
           );
         return {
