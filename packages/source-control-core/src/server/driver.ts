@@ -78,6 +78,11 @@ export interface SourceControlDriverInstance {
     host: string,
     call: { readonly query: string; readonly variables?: Readonly<Record<string, unknown>> },
   ) => Effect.Effect<{ readonly status: number; readonly body: unknown }, Error>;
+  /**
+   * Drops the credential the driver cached for `host`, so the next request reads what the host
+   * grants now. Used after the user widens the grant, such as adding Projects access.
+   */
+  readonly refreshCredentials?: (host: string) => Effect.Effect<void>;
 }
 
 /** What the server gives every driver. A driver builds anything else it needs itself. */
