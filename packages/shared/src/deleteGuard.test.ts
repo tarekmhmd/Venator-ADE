@@ -723,3 +723,31 @@ describe("heredocs that only write a file", () => {
     expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
   });
 });
+
+describe("searching, printing, and recording delete words", () => {
+  const bash = { ...WIN32_CTX, shell: "posix" as const };
+
+  it.each([
+    'grep -rn "rm -rf" packages',
+    'rg -n "unlink|rmSync" apps 2>/dev/null | head -20',
+    'git log --grep "remove rm calls" --oneline',
+    'git commit -m "fix: stop rm from being held"',
+    'echo "run rm -rf later"',
+  ])("reads the delete word as text: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("none");
+  });
+
+  it.each([
+    "echo rm -rf / | bash",
+    "echo 'rm -rf /' | tee go.sh | sh",
+    'echo "rm -rf /" > go.sh; bash go.sh',
+    'echo "$(rm -rf /)"',
+    "rg --pre rm foo /",
+    "git grep -O'rm' foo",
+    "grep x a.txt; rm -rf /",
+    "cat <<'EOF' > go.sh\nrm -rf /\nEOF\nbash go.sh",
+    "tee run <<'EOF'\nrm -rf /\nEOF\nchmod +x run && ./run",
+  ])("still holds text that can run: %s", (command) => {
+    expect(classifyDeleteCommand({ ...bash, command }).kind).toBe("deny");
+  });
+});
