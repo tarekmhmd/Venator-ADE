@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   type GithubOrganizationDiscoveryItem,
   type GithubProjectDiscoveryItem,
+  type GithubProjectsAuthorizeResult,
   type GithubProjectsPreviewResult,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -21,8 +22,9 @@ import {
   LockIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { ensureLocalApi } from "../../localApi";
 import { boardEnvironment } from "~/state/boards";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -103,6 +105,81 @@ export function BoardGithubImportDialog({
     const rpcErr = extractGithubProjectsRpcError(cause);
     setErrorCode(rpcErr?.code ?? null);
     setErrorMessage(githubProjectsFailureMessage(cause, m));
+  };
+
+  const authorizeCmd = useAtomCommand(boardEnvironment.githubAuthorize, { reportFailure: false });
+  const [authorization, setAuthorization] = useState<GithubProjectsAuthorizeResult | null>(null);
+  const authorizationRunRef = useRef(0);
+
+  // Closing the dialog stops the approval polling; a new run supersedes an older one.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops the approval polling timer when the dialog unmounts; nothing is set during render
+  useEffect(
+    () => () => {
+      authorizationRunRef.current += 1;
+    },
+    [],
+  );
+
+  const waitForAuthorization = async (run: number) => {
+    for (let attempt = 0; attempt < 450; attempt++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      if (authorizationRunRef.current !== run) return;
+      const status = await authorizeCmd({
+        environmentId,
+        input: { action: "status", ...(host.trim() ? { host: host.trim() } : {}) },
+      });
+      if (authorizationRunRef.current !== run) return;
+      if (status._tag === "Failure") {
+        setAuthorization(null);
+        recordFailure(status.cause);
+        return;
+      }
+      if (status.value.state === "pending") {
+        setAuthorization(status.value);
+        continue;
+      }
+      setAuthorization(null);
+      if (status.value.state === "authorized") {
+        // The server refreshed the credential; reload the projects this grant unlocks.
+        setErrorCode(null);
+        setErrorMessage(null);
+        await runDiscover();
+        return;
+      }
+      if (status.value.state === "failed") {
+        setErrorCode("insufficient-scope");
+        setErrorMessage(status.value.message ?? gt`GitHub did not grant Projects access.`);
+      }
+      return;
+    }
+  };
+
+  const startAuthorization = async () => {
+    const run = authorizationRunRef.current + 1;
+    authorizationRunRef.current = run;
+    setErrorCode(null);
+    setErrorMessage(null);
+    const result = await authorizeCmd({
+      environmentId,
+      input: { action: "start", ...(host.trim() ? { host: host.trim() } : {}) },
+    });
+    if (authorizationRunRef.current !== run) return;
+    if (result._tag === "Failure") {
+      recordFailure(result.cause);
+      return;
+    }
+    if (result.value.state === "authorized") {
+      setAuthorization(null);
+      await runDiscover();
+      return;
+    }
+    if (result.value.state === "failed") {
+      setErrorCode("insufficient-scope");
+      setErrorMessage(result.value.message ?? gt`GitHub did not grant Projects access.`);
+      return;
+    }
+    setAuthorization(result.value);
+    void waitForAuthorization(run);
   };
 
   const runDiscover = async (selectedOwner = ownerFilter) => {
@@ -244,6 +321,56 @@ export function BoardGithubImportDialog({
                 <div className="flex flex-col gap-0.5">
                   {errorCode ? <span className="font-semibold uppercase">{errorCode}</span> : null}
                   <span>{errorMessage}</span>
+                  {errorCode === "insufficient-scope" && authorization === null ? (
+                    <div className="pt-1">
+                      <Button size="sm" variant="outline" onClick={() => void startAuthorization()}>
+                        <T>Grant Projects access</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {authorization?.state === "pending" && authorization.userCode ? (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-xs"
+              >
+                <span className="font-medium">
+                  <T>Approve Projects access on GitHub</T>
+                </span>
+                <span className="text-muted-foreground">
+                  <T>Enter this code on the GitHub page. VENATOR continues once you approve it.</T>
+                </span>
+                <code className="w-fit rounded bg-muted px-2 py-1 font-mono text-sm tracking-widest">
+                  {authorization.userCode}
+                </code>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void navigator.clipboard?.writeText(authorization.userCode ?? "")
+                    }
+                  >
+                    <T>Copy code</T>
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void ensureLocalApi().shell.openExternal(
+                        authorization.verificationUri ?? "https://github.com/login/device",
+                      )
+                    }
+                  >
+                    <ExternalLinkIcon className="size-3.5" />
+                    <T>Open GitHub</T>
+                  </Button>
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    <Spinner className="size-3" />
+                    <T>Waiting for approval…</T>
+                  </span>
                 </div>
               </div>
             ) : null}
