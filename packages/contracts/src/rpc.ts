@@ -5,7 +5,18 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
-import { BoardFailure, BoardInputs, BoardResults } from "./boards.ts";
+import {
+  BoardFailure,
+  BoardInputs,
+  BoardResults,
+  GithubProjectsDiscoverInput,
+  GithubProjectsDiscoverResult,
+  GithubProjectsImportInput,
+  GithubProjectsImportResult,
+  GithubProjectsPreviewInput,
+  GithubProjectsPreviewResult,
+  GithubProjectsRpcError,
+} from "./boards.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -752,6 +763,9 @@ export const WS_METHODS = {
   boardsComment: "boards.comment",
   boardsUndo: "boards.undo",
   boardsSubscribe: "boards.subscribe",
+  boardsGithubDiscover: "boards.github.discover",
+  boardsGithubPreview: "boards.github.preview",
+  boardsGithubImport: "boards.github.import",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2848,6 +2862,21 @@ const boardRpcs = [
     success: BoardResults.subscribe,
     error: boardRpcError,
     stream: true,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubDiscover, {
+    payload: GithubProjectsDiscoverInput,
+    success: GithubProjectsDiscoverResult,
+    error: GithubProjectsRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubPreview, {
+    payload: GithubProjectsPreviewInput,
+    success: GithubProjectsPreviewResult,
+    error: GithubProjectsRpcError,
+  }),
+  Rpc.make(WS_METHODS.boardsGithubImport, {
+    payload: GithubProjectsImportInput,
+    success: GithubProjectsImportResult,
+    error: GithubProjectsRpcError,
   }),
 ] as const;
 
