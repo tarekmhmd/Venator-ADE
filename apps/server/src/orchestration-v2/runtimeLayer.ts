@@ -69,6 +69,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as PolicyCheckpoint from "../vanator/policy/PolicyCheckpoint.ts";
+import * as BoardExecutionService from "../vanator/boards/BoardExecutionService.ts";
 import * as BoardService from "../vanator/boards/BoardService.ts";
 import * as GithubProjectsImportService from "../vanator/boards/GithubProjectsImportService.ts";
 import * as VanatorStore from "../vanator/policy/VanatorStore.ts";
@@ -471,6 +472,12 @@ export const layerProduction = Layer.mergeAll(
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,
   BoardService.layer.pipe(Layer.provideMerge(layerVanatorStoreProvided)),
+  BoardExecutionService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(BoardService.layer, layerThreadLaunchProvided, layerThreadManagementProvided),
+    ),
+    Layer.provideMerge(layerVanatorStoreProvided),
+  ),
   GithubProjectsImportService.layer.pipe(
     Layer.provide(BoardService.layer),
     Layer.provideMerge(layerVanatorStoreProvided),
