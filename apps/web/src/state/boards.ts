@@ -16,6 +16,14 @@ export function useBoardWritePermission(environmentId: EnvironmentId | null): bo
   return useAtomValue(boardEnvironment.writePermissionAtom(environmentId));
 }
 
+export function useBoardRunPermission(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(boardEnvironment.runPermissionAtom(environmentId));
+}
+
+export function useBoardSyncPermission(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(boardEnvironment.syncPermissionAtom(environmentId));
+}
+
 export function useBoardList(environmentId: EnvironmentId | null, includeArchived: boolean) {
   return useEnvironmentQuery(
     environmentId === null
@@ -52,6 +60,21 @@ export function useBoardActivity(
       : boardEnvironment.activity({
           environmentId,
           input: taskId === undefined ? { boardId } : { boardId, taskId },
+        }),
+  );
+}
+
+export function useBoardGithubStatus(
+  environmentId: EnvironmentId | null,
+  boardId: BoardId | null,
+  enabled = true,
+) {
+  return useEnvironmentQuery(
+    !enabled || environmentId === null || boardId === null
+      ? null
+      : boardEnvironment.githubStatus({
+          environmentId,
+          input: { boardId },
         }),
   );
 }
