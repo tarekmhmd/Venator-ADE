@@ -46,15 +46,24 @@ export function snapshotFromTask(
     const value = task.customFields[fieldId];
     customFields[fieldId] = value === undefined ? null : value;
   }
-  // An item imported with no GitHub status sits in the board's fallback column;
-  // treat it as still unset until the user moves it to another column.
-  const mappedStatus = link.columnOptionMap?.[task.columnId] ?? null;
-  const statusOptionId =
+  // A task in a local-only column (not in columnOptionMap) keeps its last synced
+  // GitHub status so local columns never clear Status remotely. An item imported
+  // with no GitHub status sits in the board's fallback column; treat it as still
+  // unset until the user moves it to another mapped column.
+  const hasColumnMapping =
+    link.columnOptionMap !== undefined && Object.hasOwn(link.columnOptionMap, task.columnId);
+  let statusOptionId: string | null;
+  if (!hasColumnMapping) {
+    statusOptionId = options?.baseStatusOptionId ?? null;
+  } else if (
     options?.baseStatusOptionId === null &&
     options.fallbackColumnId !== undefined &&
     task.columnId === options.fallbackColumnId
-      ? null
-      : mappedStatus;
+  ) {
+    statusOptionId = null;
+  } else {
+    statusOptionId = link.columnOptionMap![task.columnId] ?? null;
+  }
   return {
     title: task.title,
     descriptionMd: task.descriptionMd,
@@ -93,11 +102,22 @@ export function snapshotFromRemoteItem(
   >) {
     customFields[fieldId] = extractRemoteCustomFieldValue(item, mapping);
   }
+  const linkedContent =
+    item.content.type === "issue" || item.content.type === "pull_request" ? item.content : null;
+  const labels = linkedContent
+    ? linkedContent.labels.map((label) => toBoardName(label.name))
+    : undefined;
+  const assigneeLogin =
+    item.content.type === "redacted" ? null : (item.content.assignees[0]?.login ?? null);
+  const repo = linkedContent ? (linkedContent.repository?.nameWithOwner ?? null) : undefined;
   return {
     title: item.content.type === "redacted" ? "Redacted item" : toBoardName(item.content.title),
     descriptionMd: item.content.type === "redacted" ? "" : item.content.body,
     statusOptionId: statusOf(item, link.statusFieldId ?? null).optionId,
     customFields,
+    ...(labels !== undefined ? { labels } : {}),
+    assigneeLogin,
+    ...(repo !== undefined ? { repo } : {}),
   };
 }
 
@@ -143,25 +163,35 @@ export function threeWayMergeItem(input: {
   const conflicts: Array<BoardSyncConflictEntry> = [];
   let hasConvergedChanges = false;
 
+  const unreconciled = new Set<string>(base.unreconciledFields ?? []);
+  const nextUnreconciled = new Set<string>();
   const nextBase: {
     title: string;
     descriptionMd: string;
     statusOptionId: string | null;
     customFields: Record<BoardFieldId, SyncCustomFieldValue>;
+    labels?: ReadonlyArray<string>;
+    assigneeLogin?: string | null;
+    repo?: string | null;
+    unreconciledFields?: ReadonlyArray<string>;
   } = {
     title: base.title,
     descriptionMd: base.descriptionMd,
     statusOptionId: base.statusOptionId,
     customFields: { ...base.customFields },
+    ...(base.labels !== undefined ? { labels: base.labels } : {}),
+    ...(base.assigneeLogin !== undefined ? { assigneeLogin: base.assigneeLogin } : {}),
+    ...(base.repo !== undefined ? { repo: base.repo } : {}),
   };
 
-  const localTitleChanged = !sameValue(local.title, base.title);
-  const remoteTitleChanged = !sameValue(remote.title, base.title);
+  const localTitleChanged = unreconciled.has("title") || !sameValue(local.title, base.title);
+  const remoteTitleChanged = unreconciled.has("title") || !sameValue(remote.title, base.title);
   if (localTitleChanged && remoteTitleChanged) {
     if (sameValue(local.title, remote.title)) {
       nextBase.title = remote.title;
       hasConvergedChanges = true;
     } else {
+      if (unreconciled.has("title")) nextUnreconciled.add("title");
       conflicts.push({
         taskId,
         field: "title",
@@ -177,13 +207,16 @@ export function threeWayMergeItem(input: {
     pushTitle = local.title;
   }
 
-  const localBodyChanged = !sameValue(local.descriptionMd, base.descriptionMd);
-  const remoteBodyChanged = !sameValue(remote.descriptionMd, base.descriptionMd);
+  const localBodyChanged =
+    unreconciled.has("descriptionMd") || !sameValue(local.descriptionMd, base.descriptionMd);
+  const remoteBodyChanged =
+    unreconciled.has("descriptionMd") || !sameValue(remote.descriptionMd, base.descriptionMd);
   if (localBodyChanged && remoteBodyChanged) {
     if (sameValue(local.descriptionMd, remote.descriptionMd)) {
       nextBase.descriptionMd = remote.descriptionMd;
       hasConvergedChanges = true;
     } else {
+      if (unreconciled.has("descriptionMd")) nextUnreconciled.add("descriptionMd");
       conflicts.push({
         taskId,
         field: "descriptionMd",
@@ -199,13 +232,16 @@ export function threeWayMergeItem(input: {
     pushDescriptionMd = local.descriptionMd;
   }
 
-  const localStatusChanged = !sameValue(local.statusOptionId, base.statusOptionId);
-  const remoteStatusChanged = !sameValue(remote.statusOptionId, base.statusOptionId);
+  const localStatusChanged =
+    unreconciled.has("status") || !sameValue(local.statusOptionId, base.statusOptionId);
+  const remoteStatusChanged =
+    unreconciled.has("status") || !sameValue(remote.statusOptionId, base.statusOptionId);
   if (localStatusChanged && remoteStatusChanged) {
     if (sameValue(local.statusOptionId, remote.statusOptionId)) {
       nextBase.statusOptionId = remote.statusOptionId;
       hasConvergedChanges = true;
     } else {
+      if (unreconciled.has("status")) nextUnreconciled.add("status");
       conflicts.push({
         taskId,
         field: "status",
@@ -227,19 +263,21 @@ export function threeWayMergeItem(input: {
     ...(Object.keys(remote.customFields) as Array<BoardFieldId>),
   ]);
   for (const fieldId of fieldIds) {
+    const fieldKey = customFieldConflictKey(fieldId);
     const baseVal = base.customFields[fieldId] ?? null;
     const localVal = local.customFields[fieldId] ?? null;
     const remoteVal = remote.customFields[fieldId] ?? null;
-    const localChanged = !sameValue(localVal, baseVal);
-    const remoteChanged = !sameValue(remoteVal, baseVal);
+    const localChanged = unreconciled.has(fieldKey) || !sameValue(localVal, baseVal);
+    const remoteChanged = unreconciled.has(fieldKey) || !sameValue(remoteVal, baseVal);
     if (localChanged && remoteChanged) {
       if (sameValue(localVal, remoteVal)) {
         nextBase.customFields[fieldId] = remoteVal;
         hasConvergedChanges = true;
       } else {
+        if (unreconciled.has(fieldKey)) nextUnreconciled.add(fieldKey);
         conflicts.push({
           taskId,
-          field: customFieldConflictKey(fieldId),
+          field: fieldKey,
           local: localVal,
           remote: remoteVal,
           remoteUpdatedAt,
@@ -251,6 +289,10 @@ export function threeWayMergeItem(input: {
     } else if (localChanged) {
       pushCustomFields[fieldId] = localVal;
     }
+  }
+
+  if (nextUnreconciled.size > 0) {
+    nextBase.unreconciledFields = Array.from(nextUnreconciled);
   }
 
   return {
