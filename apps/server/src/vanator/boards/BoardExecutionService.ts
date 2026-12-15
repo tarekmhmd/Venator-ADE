@@ -29,6 +29,7 @@ import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { forkParked } from "../../serverActivation.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { VanatorDatabase } from "../policy/VanatorStore.ts";
 import { readiness } from "./BoardEditor.ts";
 import { boardRunPrompt } from "./boardRunPrompt.ts";
@@ -104,6 +105,7 @@ export const make = Effect.gen(function* () {
   const launcher = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const policy = yield* ManagedPolicy.ManagedPolicy;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   // Starting, following, and cancelling take turns, so a task cannot start twice.
   const turn = yield* Semaphore.make(1);
   const followed = new Set<ThreadId>();
@@ -148,6 +150,7 @@ export const make = Effect.gen(function* () {
       readonly branch?: string;
       readonly worktreePath?: string;
       readonly pullRequests?: ReadonlyArray<string>;
+      readonly commits?: ReadonlyArray<string>;
     } = {},
   ) {
     yield* saveRun(run);
@@ -163,6 +166,28 @@ export const make = Effect.gen(function* () {
 
   const messageIdOf = (run: BoardRun) =>
     MessageId.make(`board-run-message:${run.taskId}:${run.attempt}`);
+
+  /** Commits only this branch has. A failure to read them never holds a run back. */
+  const branchCommits = (cwd: string, branch: string) =>
+    git
+      .execute({
+        operation: "BoardExecutionService.branchCommits",
+        cwd,
+        args: [
+          "log",
+          "--format=%H",
+          "--max-count=100",
+          "HEAD",
+          "--not",
+          `--exclude=${branch}`,
+          "--branches",
+          "--remotes",
+        ],
+      })
+      .pipe(
+        Effect.map((result) => result.stdout.split("\n").filter(Boolean)),
+        Effect.orElseSucceed((): ReadonlyArray<string> => []),
+      );
 
   /** Reads what the run's thread is doing now. */
   const observe = Effect.fn("BoardExecutionService.observe")(function* (
@@ -219,6 +244,11 @@ export const make = Effect.gen(function* () {
       default:
         state = "cancelled";
     }
+    // In place, the branch holds other people's work too.
+    const commits =
+      !run.inPlace && !ACTIVE.has(state) && shell.worktreePath && shell.branch
+        ? yield* branchCommits(shell.worktreePath, shell.branch)
+        : [];
     yield* settle(
       { ...base, state, ...(error === undefined ? {} : { error }) },
       {
@@ -226,6 +256,7 @@ export const make = Effect.gen(function* () {
         ...(shell.branch ? { branch: shell.branch } : {}),
         ...(shell.worktreePath ? { worktreePath: shell.worktreePath } : {}),
         pullRequests: (shell.pullRequests ?? []).map((pr) => pr.url),
+        commits,
       },
     );
   });
