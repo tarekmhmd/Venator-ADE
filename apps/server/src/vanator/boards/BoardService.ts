@@ -67,6 +67,7 @@ export type ExecutionRecord = {
   readonly branch?: string;
   readonly worktreePath?: string;
   readonly pullRequests?: ReadonlyArray<string>;
+  readonly commits?: ReadonlyArray<string>;
 };
 
 export class BoardService extends Context.Service<
@@ -105,7 +106,7 @@ function replace<T extends { readonly id: string }>(
 
 /** The task as a run leaves it, or null when it already says all of that. */
 function executionUpdate(task: BoardTask, input: ExecutionRecord): BoardTask | null {
-  const { threadIds, pullRequests } = task.links;
+  const { threadIds, commits, pullRequests } = task.links;
   const links = {
     ...task.links,
     threadIds:
@@ -115,6 +116,7 @@ function executionUpdate(task: BoardTask, input: ExecutionRecord): BoardTask | n
     ...(input.branch ? { branch: input.branch } : {}),
     ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
     pullRequests: Array.from(new Set([...pullRequests, ...(input.pullRequests ?? [])])),
+    commits: Array.from(new Set([...commits, ...(input.commits ?? [])])),
   };
   const same =
     task.executionState === input.state &&
@@ -124,7 +126,8 @@ function executionUpdate(task: BoardTask, input: ExecutionRecord): BoardTask | n
     links.threadIds === threadIds &&
     links.branch === task.links.branch &&
     links.worktreePath === task.links.worktreePath &&
-    links.pullRequests.length === pullRequests.length;
+    links.pullRequests.length === pullRequests.length &&
+    links.commits.length === commits.length;
   if (same) return null;
   // A run that reports no error clears the last one.
   return {
