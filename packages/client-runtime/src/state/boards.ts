@@ -81,6 +81,8 @@ export function boardErrorMessage(error: BoardError, resolve: M = mFallback): st
       return resolve(msg("This board is read-only and cannot be edited."));
     case "storage":
       return resolve(msg("A storage error occurred while saving the board."));
+    case "run-not-allowed":
+      return resolve(msg("Running agents on this board is not allowed."));
   }
 }
 
