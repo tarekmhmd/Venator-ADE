@@ -519,6 +519,24 @@ export const GithubProjectsDiscoverResult = Schema.Struct({
 });
 export type GithubProjectsDiscoverResult = typeof GithubProjectsDiscoverResult.Type;
 
+/**
+ * Asks GitHub for the Projects scopes through the server's own GitHub sign-in. `start` begins
+ * the device-code grant and returns the code; `status` reports whether the user approved it.
+ */
+export const GithubProjectsAuthorizeInput = Schema.Struct({
+  action: Schema.Literals(["start", "status"]),
+  host: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type GithubProjectsAuthorizeInput = typeof GithubProjectsAuthorizeInput.Type;
+
+export const GithubProjectsAuthorizeResult = Schema.Struct({
+  state: Schema.Literals(["idle", "pending", "authorized", "failed"]),
+  userCode: Schema.NullOr(Schema.String),
+  verificationUri: Schema.NullOr(Schema.String),
+  message: Schema.NullOr(Schema.String),
+});
+export type GithubProjectsAuthorizeResult = typeof GithubProjectsAuthorizeResult.Type;
+
 export const GithubProjectsPreviewInput = Schema.Struct({
   host: Schema.optionalKey(TrimmedNonEmptyString),
   projectId: Schema.optionalKey(TrimmedNonEmptyString),
