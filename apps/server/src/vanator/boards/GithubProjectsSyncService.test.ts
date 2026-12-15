@@ -653,6 +653,7 @@ function makeTestLayer(
   return Layer.mergeAll(GithubProjectsImportService.layer, GithubProjectsSyncService.layer).pipe(
     Layer.provideMerge(baseLayer),
     Layer.provide(driversLayer),
+    Layer.provide(NodeServices.layer),
   );
 }
 
