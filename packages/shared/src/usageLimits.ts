@@ -1187,3 +1187,117 @@ export function collectProviderUsageLimits(
   }
   return { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), accounts, notices };
 }
+
+/** What one roster row can show for its usage. Only `windows` carries readings; the rest explain why. */
+export type AccountUsageState =
+  | { readonly kind: "windows"; readonly limits: ServerProviderUsageLimits }
+  | { readonly kind: "needsUsageAccess" }
+  | { readonly kind: "unsupported"; readonly message?: string | undefined }
+  | { readonly kind: "failed"; readonly message?: string | undefined }
+  | { readonly kind: "noWindows" }
+  /** The driver exposes no usage information at all. */
+  | { readonly kind: "notReported" }
+  | { readonly kind: "signedOut" }
+  | { readonly kind: "disabled" }
+  | { readonly kind: "notInstalled" };
+
+export interface AccountRosterEntry {
+  readonly key: string;
+  readonly driver: ServerProvider["driver"];
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  /** Present for a configured provider instance; absent for an account a usage hub reports. */
+  readonly instanceId: ProviderInstanceId | null;
+  readonly displayName: string | null;
+  readonly accentColor: string | undefined;
+  readonly email: string | undefined;
+  readonly plan: string | undefined;
+  readonly workspaceId: string | undefined;
+  readonly authStatus: ServerProvider["auth"]["status"] | null;
+  readonly sourceLabel: string | null;
+  readonly models: readonly string[];
+  readonly usage: AccountUsageState;
+}
+
+function usageStateOf(limits: ServerProviderUsageLimits | undefined): AccountUsageState {
+  if (limits === undefined) return { kind: "notReported" };
+  if (limits.needsUsageAccess) return { kind: "needsUsageAccess" };
+  if (limits.unavailable?.reason === "unsupported") {
+    return { kind: "unsupported", message: limits.unavailable.message };
+  }
+  if (limits.unavailable?.reason === "probeFailed") {
+    return { kind: "failed", message: limits.unavailable.message };
+  }
+  return limits.windows.length === 0 ? { kind: "noWindows" } : { kind: "windows", limits };
+}
+
+/**
+ * Every configured provider instance and every hub account, each on its own row. The server's
+ * provider registry is the only source: nothing is merged across instances (an account signed in
+ * under two instances stays two rows, so each reading is the one its own instance produced) and
+ * nothing is dropped for lacking usage; the row says why instead.
+ */
+export function collectAccountRoster(
+  presentations: LimitPresentations,
+): readonly AccountRosterEntry[] {
+  const rows: AccountRosterEntry[] = [];
+  for (const [environmentId, presentation] of presentations) {
+    const environmentLabel = presentation.entry.target.label;
+    for (const provider of presentation.serverConfig?.providers ?? []) {
+      const state: AccountUsageState = !provider.enabled
+        ? { kind: "disabled" }
+        : !provider.installed || !isProviderAvailable(provider)
+          ? { kind: "notInstalled" }
+          : provider.auth.status === "unauthenticated"
+            ? { kind: "signedOut" }
+            : usageStateOf(provider.usageLimits);
+      rows.push({
+        key: `${environmentId}:${provider.instanceId}`,
+        driver: provider.driver,
+        environmentId,
+        environmentLabel,
+        instanceId: provider.instanceId,
+        displayName: provider.displayName?.trim() || null,
+        accentColor: provider.accentColor,
+        email: provider.auth.email,
+        plan: provider.auth.label,
+        workspaceId: provider.auth.workspaceId,
+        authStatus: provider.auth.status,
+        sourceLabel: null,
+        models: provider.models.map((model) => model.name),
+        usage: state,
+      });
+    }
+    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
+      for (const account of source.accounts) {
+        rows.push({
+          key: `${environmentId}:hub:${source.id}:${account.id}${account.workspaceId ? `:${account.workspaceId}` : ""}`,
+          driver: account.driver,
+          environmentId,
+          environmentLabel,
+          instanceId: null,
+          displayName: account.email ? null : hubAccountName(account),
+          accentColor: undefined,
+          email: account.email,
+          plan: account.plan,
+          workspaceId: account.workspaceId,
+          authStatus: null,
+          sourceLabel: source.label,
+          models: account.models ?? [],
+          usage: usageStateOf(account.usageLimits),
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+/** Groups rows by driver, in first-seen order, keeping every instance as its own row. */
+export function groupAccountRosterByDriver(rows: readonly AccountRosterEntry[]): ReadonlyArray<{
+  readonly driver: ServerProvider["driver"];
+  readonly rows: readonly AccountRosterEntry[];
+}> {
+  const groups = new Map<ServerProvider["driver"], AccountRosterEntry[]>();
+  for (const row of rows) groups.set(row.driver, [...(groups.get(row.driver) ?? []), row]);
+  return [...groups].map(([driver, groupRows]) => ({ driver, rows: groupRows }));
+}

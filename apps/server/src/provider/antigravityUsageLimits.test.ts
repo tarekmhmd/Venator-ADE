@@ -208,6 +208,12 @@ describe("Antigravity usage limits", () => {
         expected: { reason: "unsupported", message: expect.stringContaining("Sign in") },
       },
       {
+        name: "an account Google rejects",
+        script:
+          "echo 'Error: Eligibility check failed: Your current account is not eligible for Antigravity.' >&2; exit 1",
+        expected: { reason: "probeFailed", message: expect.stringContaining("not eligible") },
+      },
+      {
         name: "a failed read",
         script: "echo 'Error: network unreachable' >&2; exit 1",
         expected: { reason: "probeFailed" },
