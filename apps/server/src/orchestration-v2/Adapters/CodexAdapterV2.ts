@@ -298,9 +298,16 @@ const codexFileChangeTouchesGuardedDelete = Effect.fnUntraced(function* (
   if (deletes.length === 0) return false;
   const windows = yield* HostProcess.isWindows;
   const { cwd, workspace } = input.runtimePolicy;
-  const roots = [...(cwd === null ? [] : [cwd]), ...(workspace?.extraRoots ?? [])];
+  // Only absolute, non-empty roots count. An empty or relative root would contain everything.
+  const roots = [...(cwd === null ? [] : [cwd]), ...(workspace?.extraRoots ?? [])].filter((root) =>
+    codexPathIsAbsolute(root),
+  );
+  const cwdIsAbsolute = cwd !== null && codexPathIsAbsolute(cwd);
+  if (roots.length === 0) return true;
   return deletes.some((target) => {
-    if (cwd === null && !codexPathIsAbsolute(target)) return true;
+    // Drive-relative ("C:x") paths resolve per-drive and are not classified; fail closed.
+    if (/^[a-zA-Z]:/.test(target) && !codexPathIsAbsolute(target)) return true;
+    if (!codexPathIsAbsolute(target) && !cwdIsAbsolute) return true;
     const absolute = codexPathIsAbsolute(target) ? target : `${cwd}/${target}`;
     return !roots.some((root) => codexPathIsWithin(root, absolute, windows));
   });
@@ -325,7 +332,9 @@ function codexPathIsWithin(root: string, target: string, windows: boolean): bool
       else segments.push(segment);
     }
     const fold = (text: string) => (windows ? text.toLowerCase() : text);
-    return { prefix: fold(drive), segments: segments.map(fold) };
+    // The leading "/" keeps the root "/" distinct from a non-rooted value.
+    const anchor = rest.startsWith("/") ? "/" : "";
+    return { prefix: fold(drive + anchor), segments: segments.map(fold) };
   };
   const base = split(root);
   const full = split(target);
@@ -7048,12 +7057,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
-            const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("file-change")) {
-              return {
-                decision: "acceptForSession",
-              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
-            }
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. File-change asks follow the same policy: only auto-accept when the
             // user selected full access and did not set an explicit approval or sandbox override.
@@ -7061,6 +7064,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               context.fileChangeKindsByItem.get(payload.itemId),
               context.input,
             );
+            const allowance = sessionAllowance(payload.threadId, context);
+            if (!guardedFileDelete && allowance.has("file-change")) {
+              return {
+                decision: "acceptForSession",
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+            }
             if (
               !guardedFileDelete &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
@@ -7398,12 +7407,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
-            const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("file-change")) {
-              return {
-                decision: "approved_for_session",
-              } satisfies CodexSchema.ApplyPatchApprovalResponse;
-            }
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. File-change asks follow the same policy: only auto-accept when the
             // user selected full access and did not set an explicit approval or sandbox override.
@@ -7411,6 +7414,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               payload.fileChanges,
               context.input,
             );
+            const allowance = sessionAllowance(payload.conversationId, context);
+            if (!guardedFileDelete && allowance.has("file-change")) {
+              return {
+                decision: "approved_for_session",
+              } satisfies CodexSchema.ApplyPatchApprovalResponse;
+            }
             if (
               !guardedFileDelete &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
