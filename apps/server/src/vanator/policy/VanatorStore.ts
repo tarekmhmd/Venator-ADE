@@ -25,7 +25,7 @@ export type ConsentScope = "screenshots";
  * Bump when the persistent-approval rules change (which tools may persist, what a grant covers).
  * Grants written under an older version stop applying, so a policy change forces a new choice.
  */
-export const TOOL_GRANT_POLICY_VERSION = 1;
+const TOOL_GRANT_POLICY_VERSION = 1;
 
 export interface ToolGrantKey {
   readonly provider: string;
