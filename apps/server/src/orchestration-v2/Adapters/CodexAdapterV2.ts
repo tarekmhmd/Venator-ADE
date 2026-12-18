@@ -285,6 +285,57 @@ const codexCommandIsGuardedDelete = Effect.fnUntraced(function* (
   );
 });
 
+// A file-change approval that removes a file outside the thread's roots must reach the user, the
+// same as a guarded delete command. An unknown change set is treated as guarded (fail closed).
+const codexFileChangeTouchesGuardedDelete = Effect.fnUntraced(function* (
+  fileChanges: Readonly<Record<string, { readonly type: string }>> | undefined,
+  input: { readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy },
+) {
+  if (fileChanges === undefined) return true;
+  const deletes = Object.entries(fileChanges)
+    .filter(([, change]) => change.type === "delete")
+    .map(([target]) => target);
+  if (deletes.length === 0) return false;
+  const windows = yield* HostProcess.isWindows;
+  const { cwd, workspace } = input.runtimePolicy;
+  const roots = [...(cwd === null ? [] : [cwd]), ...(workspace?.extraRoots ?? [])];
+  return deletes.some((target) => {
+    if (cwd === null && !codexPathIsAbsolute(target)) return true;
+    const absolute = codexPathIsAbsolute(target) ? target : `${cwd}/${target}`;
+    return !roots.some((root) => codexPathIsWithin(root, absolute, windows));
+  });
+});
+
+function codexPathIsAbsolute(value: string): boolean {
+  const canon = value.replace(/\\/g, "/");
+  return /^[a-zA-Z]:\//.test(canon) || canon.startsWith("/");
+}
+
+// Lexical containment (no filesystem access): collapses ".", "..", and separators, then checks
+// that `target` sits at or below `root`. Windows comparisons are case-insensitive.
+function codexPathIsWithin(root: string, target: string, windows: boolean): boolean {
+  const split = (value: string) => {
+    const canon = value.replace(/\\/g, "/");
+    const drive = /^[a-zA-Z]:/.exec(canon)?.[0] ?? "";
+    const rest = canon.slice(drive.length);
+    const segments: string[] = [];
+    for (const segment of rest.split("/")) {
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") segments.pop();
+      else segments.push(segment);
+    }
+    const fold = (text: string) => (windows ? text.toLowerCase() : text);
+    return { prefix: fold(drive), segments: segments.map(fold) };
+  };
+  const base = split(root);
+  const full = split(target);
+  return (
+    full.prefix === base.prefix &&
+    full.segments.length >= base.segments.length &&
+    base.segments.every((segment, index) => full.segments[index] === segment)
+  );
+}
+
 function codexCommandApprovalPrompt(
   input: Pick<
     CodexSchema.CommandExecutionRequestApprovalParams,
@@ -7006,7 +7057,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. File-change asks follow the same policy: only auto-accept when the
             // user selected full access and did not set an explicit approval or sandbox override.
+            const guardedFileDelete = yield* codexFileChangeTouchesGuardedDelete(
+              context.fileChangeKindsByItem.get(payload.itemId),
+              context.input,
+            );
             if (
+              !guardedFileDelete &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
               context.input.runtimePolicy.approvalPolicy === undefined &&
               context.input.runtimePolicy.sandboxPolicy === undefined
@@ -7351,7 +7407,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. File-change asks follow the same policy: only auto-accept when the
             // user selected full access and did not set an explicit approval or sandbox override.
+            const guardedFileDelete = yield* codexFileChangeTouchesGuardedDelete(
+              payload.fileChanges,
+              context.input,
+            );
             if (
+              !guardedFileDelete &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
               context.input.runtimePolicy.approvalPolicy === undefined &&
               context.input.runtimePolicy.sandboxPolicy === undefined
