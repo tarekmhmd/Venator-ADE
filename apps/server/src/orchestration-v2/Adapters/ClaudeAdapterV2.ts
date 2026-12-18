@@ -299,11 +299,11 @@ const CLAUDE_PERSISTABLE_TOOLS: ReadonlySet<string> = new Set([
   "MultiEdit",
 ]);
 
-export const claudeToolCanPersistApproval = (toolName: string): boolean =>
+const claudeToolCanPersistApproval = (toolName: string): boolean =>
   CLAUDE_PERSISTABLE_TOOLS.has(toolName);
 
 // Canonical workspace a grant applies to. Null means no grant is possible.
-export function claudeToolWorkspaceKey(
+function claudeToolWorkspaceKey(
   cwd: string | null,
   path: Path.Path,
   platform: string,
