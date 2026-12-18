@@ -1,0 +1,39 @@
+name: Release validation
+
+# Manual validation matrix for release branches. GitHub-hosted runners only, so it
+# runs on forks. Trigger with: gh workflow run "Release validation" --ref <branch>
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck server
+        working-directory: apps/server
+        run: npx -y pnpm@12.26.0 exec effect-tsgo tsrs --noEmit
+
+      # Windows runners run as administrator, so symlink tests can create links there.
+      - name: Test server
+        working-directory: apps/server
+        run: npx -y pnpm@12.26.0 exec vp test run
