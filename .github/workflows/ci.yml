@@ -739,6 +739,33 @@ jobs:
   # or resharding jobs needs no ruleset change. Add every new job to `needs`.
   # `always()` rather than `!cancelled()`: a skipped job reports success to
   # branch protection, so a cancelled run must still produce a failing check.
+  # Manual release validation: GitHub-hosted runners on every platform. Runs on
+  # workflow_dispatch only, so push and pull request runs skip it.
+  release_validation:
+    name: Release validation (${{ matrix.os }})
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck server
+        working-directory: apps/server
+        run: npx -y pnpm@12.26.0 exec effect-tsgo tsrs --noEmit
+
+      # Windows runners run as administrator, so symlink tests can create links there.
+      - name: Test server
+        working-directory: apps/server
+        run: npx -y pnpm@12.26.0 exec vp test run
+
   check:
     name: Check
     if: ${{ always() }}
