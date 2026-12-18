@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodePath from "node:path";
 import {
   CheckpointId,
   ChatAttachmentId,
@@ -1694,7 +1695,7 @@ describe("PiAdapterV2", () => {
       const dir = yield* fileSystem.makeTempDirectoryScoped();
       const sessionAt = (sessionCwd: string) =>
         Effect.gen(function* () {
-          const file = `${dir}/${sessionCwd.length}.jsonl`;
+          const file = NodePath.join(dir, `${sessionCwd.length}.jsonl`);
           yield* fileSystem.writeFileString(
             file,
             `${JSON.stringify({ type: "session", version: 3, id: "s", cwd: sessionCwd })}\n{}\n`,
@@ -3723,9 +3724,9 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
-      const original = `${dir}/z-original.jsonl`;
-      const switched = `${dir}/current.jsonl`;
-      const priorFork = `${dir}/fork.jsonl`;
+      const original = NodePath.join(dir, "z-original.jsonl");
+      const switched = NodePath.join(dir, "current.jsonl");
+      const priorFork = NodePath.join(dir, "fork.jsonl");
       const retained = TURN_ONE_ENTRIES;
       const labelled = scenario === "label before the discarded prompt";
       const retry = labelled || scenario === "retry after creating a recovery fork";
