@@ -2114,6 +2114,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     { name: "add inside workspace", path: "./src/new.ts", kind: "add", asks: false },
     { name: "delete inside workspace", path: "./dist/old.ts", kind: "delete", asks: false },
     { name: "delete outside workspace", path: "../outside.ts", kind: "delete", asks: true },
+    { name: "absolute delete outside workspace", path: "/etc/passwd", kind: "delete", asks: true },
+    {
+      name: "delete in sibling with shared prefix",
+      path: "../workspace-evil/x.ts",
+      kind: "delete",
+      asks: true,
+    },
+    { name: "drive-relative delete", path: "C:..\\secret.ts", kind: "delete", asks: true },
   ] as const)("full access file-change guard asks about $name: $asks", ({ path, kind, asks }) =>
     Effect.gen(function* () {
       const nativeThreadId = "file-guard-thread";
@@ -13947,22 +13955,34 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario,
-            entries: [...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }), ...entries],
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: { approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly" } },
+              }),
+              ...entries,
+            ],
           }),
           (event) =>
             event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
               ? Queue.offer(pending, event.runtimeRequest)
               : Effect.void,
         );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make(`${scenario}-attempt`),
-            text: prompt,
-          }),
-        );
+        // Full access auto-accepts file changes, so these fixtures run under approval-required to
+        // surface the approval card they record.
+        const cardTurn = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`${scenario}-attempt`),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...cardTurn,
+          runtimePolicy: { ...cardTurn.runtimePolicy, runtimeMode: "approval-required" },
+        });
         return {
           harness,
           answerNext: Queue.take(pending).pipe(
@@ -13988,8 +14008,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           : [],
       )[0];
 
-    // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- These replay fixtures record the old full-access card flow. Full access now accepts file changes, and no override reproduces the recorded turn parameters. Re-record them to cover the card path again.
-    it.effect.skip("answers without waiting for late paths or borrowing another item's paths", () =>
+    it.effect("answers without waiting for late paths or borrowing another item's paths", () =>
       Effect.gen(function* () {
         const { harness, answerNext } = yield* startApprovalTurn("file-approval-after", [
           fileChange("started", nativeTurnId, "other-patch", [updateB]),
@@ -14033,8 +14052,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     );
 
-    // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- These replay fixtures record the old full-access card flow. Full access now accepts file changes, and no override reproduces the recorded turn parameters. Re-record them to cover the card path again.
-    it.effect.skip("matches file paths to items approved out of order", () =>
+    it.effect("matches file paths to items approved out of order", () =>
       Effect.gen(function* () {
         const { harness, answerNext } = yield* startApprovalTurn("file-approval-concurrent", [
           fileChange("started", nativeTurnId, "patch-a", [renameC, deleteE, addA]),
@@ -14176,8 +14194,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
     );
 
-    // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- These replay fixtures record the old full-access card flow. Full access now accepts file changes, and no override reproduces the recorded turn parameters. Re-record them to cover the card path again.
-    it.effect.skip("shows what an approval grants apart from the reason the model gave", () =>
+    it.effect("shows what an approval grants apart from the reason the model gave", () =>
       Effect.gen(function* () {
         const reason = "Needed to build the project.";
         const permissions = {
