@@ -2111,6 +2111,109 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect.each([
+    { name: "add inside workspace", path: "./src/new.ts", kind: "add", asks: false },
+    { name: "delete inside workspace", path: "./dist/old.ts", kind: "delete", asks: false },
+    { name: "delete outside workspace", path: "../outside.ts", kind: "delete", asks: true },
+  ] as const)("full access file-change guard asks about $name: $asks", ({ path, kind, asks }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "file-guard-thread";
+      const nativeTurnId = "file-guard-turn";
+      const prompt = `Change ${path}.`;
+      const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `full-access-file-guard-${asks ? "ask" : "allow"}`,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  startedAtMs: 1,
+                  item: {
+                    type: "fileChange",
+                    id: "file-guard",
+                    status: "inProgress",
+                    changes: [{ path, kind: { type: kind }, diff: "" }],
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 0,
+                method: "item/fileChange/requestApproval",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  itemId: "file-guard",
+                  startedAtMs: 1,
+                },
+              },
+            },
+            ...(asks
+              ? []
+              : ([
+                  { type: "expect_outbound", frame: { id: 0, result: { decision: "accept" } } },
+                  {
+                    type: "emit_inbound",
+                    frame: {
+                      method: "turn/completed",
+                      params: {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                      },
+                    },
+                  },
+                ] as const)),
+          ],
+        }),
+        (event) =>
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+            ? Queue.offer(pending, event.runtimeRequest)
+            : Effect.void,
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("file-guard-attempt"),
+        text: prompt,
+      });
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "full-access" },
+      });
+      const request = yield* Effect.raceFirst(
+        harness.firstTerminal.pipe(Effect.as(undefined)),
+        Queue.take(pending),
+      );
+      assert.equal(request?.kind, asks ? "file-change" : undefined);
+      if (!asks) {
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(HostProcess.Platform, "linux"),
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
     { name: "non-delete command", command: "git status", asks: false },
     { name: "inside-workspace delete", command: "rm -rf ./dist", asks: false },
     { name: "outside-workspace delete", command: "rm -rf ../outside", asks: true },
@@ -2209,6 +2312,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           scenario: "full-access-file-change-approval",
           entries: [
             ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "item/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  startedAtMs: 1,
+                  item: {
+                    type: "fileChange",
+                    id: "patch-full-access",
+                    status: "inProgress",
+                    changes: [{ path: "./patch.ts", kind: { type: "add" }, diff: "" }],
+                  },
+                },
+              },
+            },
             {
               type: "emit_inbound",
               frame: {
