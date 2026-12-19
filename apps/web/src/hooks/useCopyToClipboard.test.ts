@@ -89,6 +89,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies the browser URL when a loaded browser tab is active", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "browser:tab-1", kind: "preview", resourceId: "tab-1" },
         browserUrl: "https://example.com/docs",
         thread: { ...thread, pullRequests: [linkedPr] },
@@ -104,6 +105,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("falls back to the thread reference when a browser tab is blank", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "browser:new", kind: "preview", resourceId: null },
         browserUrl: null,
         thread,
@@ -119,6 +121,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies the open PR or MR link and returns null while an open PR is still loading", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "pull-request:gitlab.com:group/repo#42",
           kind: "pull-request",
@@ -139,6 +142,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "pull-request:github.com:pingdotgg/t3code#14",
           kind: "pull-request",
@@ -155,6 +159,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies the open issue link and returns null while an open issue is still loading", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "issue:github:owner/repo#7",
           kind: "issue",
@@ -175,6 +180,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "issue:github:owner/repo#7",
           kind: "issue",
@@ -192,6 +198,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies file and folder paths for file and files surfaces", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "file:src/app.ts",
           kind: "file",
@@ -211,6 +218,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "files", kind: "files" },
         workspaceRoot: "/repo",
         thread,
@@ -226,6 +234,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies turn file paths and commit SHAs in diff surfaces, falling back for branch diffs", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "diff", kind: "diff" },
         diffSelection: {
           kind: "turn",
@@ -244,6 +253,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "diff", kind: "diff" },
         diffSelection: { kind: "commit", sha: "abc1234", baseRef: "main" },
         thread,
@@ -257,6 +267,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: { id: "diff", kind: "diff" },
         diffSelection: { kind: "branch", baseRef: "main" },
         thread: { ...thread, pullRequests: [linkedPr] },
@@ -270,6 +281,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("copies side chat and linked thread references when open in the right panel", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "thread:side-1",
           kind: "thread",
@@ -288,6 +300,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: {
           id: "linked-thread:env-1:env-2:remote-1",
           kind: "linked-thread",
@@ -310,6 +323,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
   it("preserves thread and linked PR fallback when the right panel is closed", () => {
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: null,
         thread,
       }),
@@ -320,6 +334,7 @@ describe("resolveActiveReferenceCopyTarget", () => {
 
     expect(
       resolveActiveReferenceCopyTarget({
+        hostedAppUrl: "https://app.t3.codes",
         activeSurface: null,
         thread: { ...thread, pullRequests: [linkedPr] },
       }),
