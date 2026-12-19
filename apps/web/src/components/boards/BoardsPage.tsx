@@ -213,7 +213,7 @@ function SaveTemplateDialog({
   );
 }
 
-export function PoppedOutBoardState({ boardRef }: { readonly boardRef: BoardPopoutRef }) {
+function PoppedOutBoardState({ boardRef }: { readonly boardRef: BoardPopoutRef }) {
   return (
     <Empty className="flex-1">
       <EmptyHeader>
