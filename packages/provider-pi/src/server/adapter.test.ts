@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodePath from "node:path";
+import * as Path from "effect/Path";
 import {
   CheckpointId,
   ChatAttachmentId,
@@ -1693,9 +1693,10 @@ describe("PiAdapterV2", () => {
         runtimePolicy,
       });
       const dir = yield* fileSystem.makeTempDirectoryScoped();
+      const pathService = yield* Path.Path;
       const sessionAt = (sessionCwd: string) =>
         Effect.gen(function* () {
-          const file = NodePath.join(dir, `${sessionCwd.length}.jsonl`);
+          const file = pathService.join(dir, `${sessionCwd.length}.jsonl`);
           yield* fileSystem.writeFileString(
             file,
             `${JSON.stringify({ type: "session", version: 3, id: "s", cwd: sessionCwd })}\n{}\n`,
@@ -3724,9 +3725,10 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
-      const original = NodePath.join(dir, "z-original.jsonl");
-      const switched = NodePath.join(dir, "current.jsonl");
-      const priorFork = NodePath.join(dir, "fork.jsonl");
+      const pathService = yield* Path.Path;
+      const original = pathService.join(dir, "z-original.jsonl");
+      const switched = pathService.join(dir, "current.jsonl");
+      const priorFork = pathService.join(dir, "fork.jsonl");
       const retained = TURN_ONE_ENTRIES;
       const labelled = scenario === "label before the discarded prompt";
       const retry = labelled || scenario === "retry after creating a recovery fork";
