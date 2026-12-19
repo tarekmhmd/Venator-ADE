@@ -845,8 +845,8 @@ describe("checkpoint ref cleanup", () => {
 });
 
 // Windows reports native paths (backslashes) while fixtures are built with forward slashes.
-const samePath = (reported: string, expected: string) =>
-  reported.replace(/\\/g, "/") === expected.replace(/\\/g, "/");
+const samePath = (reported: string | null, expected: string) =>
+  reported !== null && reported.replace(/\\/g, "/") === expected.replace(/\\/g, "/");
 
 it.live.each(["repository", "uppercase", "bare"] as const)(
   "keeps a worktree holding an ignored nested %s",
