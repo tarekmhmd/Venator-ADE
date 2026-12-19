@@ -1216,7 +1216,10 @@ describe("AssetAccess", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" });
-      const directory = path.join(root, ...Array.from({ length: 16 }, () => "d".repeat(200)));
+      // macOS caps a real path at PATH_MAX (1024 bytes), so the on-disk depth is smaller there.
+      // The contract's 4096-character limit is still exercised on platforms that allow it.
+      const segments = HostProcess.Platform.defaultValue() === "darwin" ? 4 : 16;
+      const directory = path.join(root, ...Array.from({ length: segments }, () => "d".repeat(200)));
       yield* fileSystem.makeDirectory(directory, { recursive: true });
       const filePath = path.join(directory, "diagram.png");
       yield* fileSystem.writeFileString(filePath, "png bytes");
