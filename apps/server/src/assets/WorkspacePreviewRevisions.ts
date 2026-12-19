@@ -50,8 +50,11 @@ const make = Effect.gen(function* () {
   // One counter for all documents, so a document tracked again never repeats a revision.
   let versions = 0;
 
+  // Workspace paths are "/"-separated (WorkspacePaths), but path.join yields "\" on Windows; keys must agree.
+  const posixRelative = (relativePath: string) => relativePath.replaceAll(path.sep, "/");
+
   const documentKey = (document: PreviewDocument) =>
-    JSON.stringify([document.workspaceRoot, document.entryRelativePath]);
+    JSON.stringify([document.workspaceRoot, posixRelative(document.entryRelativePath)]);
 
   const record = (state: DocumentState, relativePath: string, revision: string | null) => {
     if (!state.files.has(relativePath)) {
@@ -84,7 +87,9 @@ const make = Effect.gen(function* () {
     }
     return yield* state.comparing.withPermits(1)(
       Effect.gen(function* () {
-        const relativePaths = [...new Set([document.entryRelativePath, ...state.files.keys()])];
+        const relativePaths = [
+          ...new Set([posixRelative(document.entryRelativePath), ...state.files.keys()]),
+        ];
         const revisions = yield* Effect.forEach(
           relativePaths,
           (relativePath) => readFileRevision(path.join(document.workspaceRoot, relativePath)),
@@ -105,9 +110,10 @@ const make = Effect.gen(function* () {
     // A document nobody minted here gets a new revision on its next mint, which reloads it.
     const state = documents.get(documentKey(document));
     if (state === undefined) return;
+    const key = posixRelative(relativePath);
     yield* state.comparing.withPermits(1)(
       Effect.map(readFileRevision(path.join(document.workspaceRoot, relativePath)), (revision) =>
-        record(state, relativePath, revision),
+        record(state, key, revision),
       ),
     );
   });
