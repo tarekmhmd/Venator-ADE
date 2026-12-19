@@ -177,7 +177,7 @@ export function BoardPriorityBadge({
   );
 }
 
-export function BoardExecutionStateBadge({ state }: { readonly state: ExecutionState }) {
+function BoardExecutionStateBadge({ state }: { readonly state: ExecutionState }) {
   const labelFor = useBoardExecutionStateLabel();
   const variant =
     state === "failed"
