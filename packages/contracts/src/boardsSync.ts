@@ -2,8 +2,8 @@ import * as Schema from "effect/Schema";
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { Board, BoardId, BoardSyncState, BoardTaskId } from "./boards.ts";
 
-export const BOARD_AUTO_SYNC_MIN_INTERVAL_MS = 30_000;
-export const BOARD_AUTO_SYNC_MAX_INTERVAL_MS = 3_600_000;
+const BOARD_AUTO_SYNC_MIN_INTERVAL_MS = 30_000;
+const BOARD_AUTO_SYNC_MAX_INTERVAL_MS = 3_600_000;
 export const BOARD_AUTO_SYNC_DEFAULT_INTERVAL_MS = 300_000;
 
 export const BoardSyncMode = Schema.Literals(["import", "readonly", "sync"]);
