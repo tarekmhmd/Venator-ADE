@@ -61,6 +61,7 @@ vi.mock(import("../state/server"), async (original) => {
         instanceId: "codex",
         driver: "codex",
         displayName: "Codex",
+        auth: { status: "unknown" },
         models: [{ slug: "gpt-6.1", name: "GPT-6.1", isCustom: false, capabilities: {} }],
       },
     ],
