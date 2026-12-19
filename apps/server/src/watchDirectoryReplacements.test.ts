@@ -157,7 +157,8 @@ it.effect.each([
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    silent.root = yield* fs.makeTempDirectoryScoped();
+    // Normalized as the watcher normalizes its paths, so listener keys match on every platform.
+    silent.root = path.normalize(yield* fs.makeTempDirectoryScoped());
     const entry = path.join(silent.root, "codex-home");
     yield* fs.makeDirectory(entry, { mode: 0o700 });
     const ready = yield* Deferred.make<void>();
@@ -170,6 +171,8 @@ it.effect.each([
       // Recreating in place can get back the same inode and birth time, so swap in a new directory.
       const replacement = path.join(silent.root, "codex-home.next");
       yield* fs.makeDirectory(replacement, { mode: 0o700 });
+      // Windows cannot rename a directory over an existing one, so the old entry goes first.
+      yield* fs.remove(entry, { recursive: true });
       yield* fs.rename(replacement, entry);
     } else {
       yield* fs.chmod(entry, 0o700);
