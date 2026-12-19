@@ -176,6 +176,8 @@ const boxLaunches = (seen: Ref.Ref<Seen>) =>
               projectId: input.projectId,
               modelSelection: input.modelSelection,
               title: input.title,
+              // A real thread always holds its mode; the box reports it as launched.
+              runtimeMode: input.runtimeMode,
             },
             runs: [],
           },
