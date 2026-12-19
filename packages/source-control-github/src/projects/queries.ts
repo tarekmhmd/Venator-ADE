@@ -6,7 +6,6 @@ import {
   computeProjectItemHash,
   type GithubIssueSummary,
   type GithubOrganizationSummary,
-  type GithubPageInfo,
   type GithubProjectActor,
   type GithubProjectField,
   type GithubProjectFieldValue,
@@ -1361,16 +1360,6 @@ export function normalizeRateLimit(
     cost: wire.cost ?? 1,
     resetAt: wire.resetAt,
     resetAtMs,
-  };
-}
-
-export function normalizePageInfo(wire: {
-  readonly hasNextPage: boolean;
-  readonly endCursor?: string | null | undefined;
-}): GithubPageInfo {
-  return {
-    hasNextPage: wire.hasNextPage,
-    endCursor: wire.endCursor ?? null,
   };
 }
 
