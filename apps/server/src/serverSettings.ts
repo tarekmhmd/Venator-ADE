@@ -686,7 +686,7 @@ function decodeSettingsFile(
 const isRuntimeMode = Schema.is(RuntimeMode);
 
 /** The file's `defaultRuntimeMode` if it is a mode we know, even when the rest cannot be read. */
-export function readDefaultRuntimeMode(file: unknown): RuntimeMode | undefined {
+function readDefaultRuntimeMode(file: unknown): RuntimeMode | undefined {
   return Predicate.isObject(file) && isRuntimeMode(file.defaultRuntimeMode)
     ? file.defaultRuntimeMode
     : undefined;
