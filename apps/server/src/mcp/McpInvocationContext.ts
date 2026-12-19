@@ -9,7 +9,6 @@ import {
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
-  type RuntimeModeCap,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -136,12 +135,6 @@ export const clientModeCeiling = (client: McpClientCaller | undefined): ClientMo
         : approved.interactionMode,
   };
 };
-
-/** `clientModeCeiling`'s runtime mode as a cap, so a mode it lowers is reported with its cause. */
-export const clientRuntimeModeCap = (client: McpClientCaller | undefined): RuntimeModeCap => ({
-  mode: clientModeCeiling(client).runtimeMode,
-  reason: "client-access-ceiling",
-});
 
 /**
  * A client approved above an administrator's runtime-mode ceiling acts as if it had narrowed
