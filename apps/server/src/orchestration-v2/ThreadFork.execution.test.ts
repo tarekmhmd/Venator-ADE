@@ -148,7 +148,10 @@ it.effect("a persisted fork leaves PR watching with its parent until explicitly 
       },
     ]);
     assert.deepEqual(fork.pendingBackgroundTasks, []);
-    assert.deepEqual(yield* orchestrator.getThreadShell(sourceThreadId), parentBefore);
+    // Forking may group the source thread (thread groups default on); the PR watch must stay with it.
+    const parentAfter = yield* orchestrator.getThreadShell(sourceThreadId);
+    assert.deepEqual(parentAfter?.pullRequests, parentBefore?.pullRequests);
+    assert.deepEqual(parentAfter?.pendingBackgroundTasks, parentBefore?.pendingBackgroundTasks);
 
     const stale = yield* orchestrator
       .dispatch({
@@ -185,7 +188,9 @@ it.effect("a persisted fork leaves PR watching with its parent until explicitly 
     assert.isDefined(watchingFork?.pullRequests?.[0]?.watch);
     assert.notEqual(watchingFork.pullRequests[0].watch.startedAt, parentWatch.startedAt);
     assert.lengthOf(watchingFork.pendingBackgroundTasks ?? [], 1);
-    assert.deepEqual(yield* orchestrator.getThreadShell(sourceThreadId), parentBefore);
+    const parentWatching = yield* orchestrator.getThreadShell(sourceThreadId);
+    assert.deepEqual(parentWatching?.pullRequests, parentBefore?.pullRequests);
+    assert.deepEqual(parentWatching?.pendingBackgroundTasks, parentBefore?.pendingBackgroundTasks);
 
     yield* orchestrator.dispatch({
       type: "thread.pull-request.watch",
@@ -201,7 +206,9 @@ it.effect("a persisted fork leaves PR watching with its parent until explicitly 
       { ...forkLink, endedWatch: watchingFork.pullRequests[0].watch },
     ]);
     assert.deepEqual(stoppedFork?.pendingBackgroundTasks, []);
-    assert.deepEqual(yield* orchestrator.getThreadShell(sourceThreadId), parentBefore);
+    const parentStopped = yield* orchestrator.getThreadShell(sourceThreadId);
+    assert.deepEqual(parentStopped?.pullRequests, parentBefore?.pullRequests);
+    assert.deepEqual(parentStopped?.pendingBackgroundTasks, parentBefore?.pendingBackgroundTasks);
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
