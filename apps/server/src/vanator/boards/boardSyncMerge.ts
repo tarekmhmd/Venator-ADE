@@ -21,7 +21,7 @@ import { statusOf, toBoardName } from "./githubImportBoard.ts";
 export type BoardSyncConflictEntry = BoardSyncState["conflicts"][number];
 export type SyncCustomFieldValue = string | number | null;
 
-export const CUSTOM_FIELD_PREFIX = "customField:";
+const CUSTOM_FIELD_PREFIX = "customField:";
 
 export function customFieldConflictKey(fieldId: BoardFieldId): string {
   return `${CUSTOM_FIELD_PREFIX}${fieldId}`;
