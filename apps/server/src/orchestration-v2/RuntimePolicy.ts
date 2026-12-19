@@ -82,7 +82,7 @@ export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePol
 ) {}
 
 /** The mode a provider runs `runtimeMode` in, and why it differs from it. */
-export function providerRuntimeModeResolution(
+function providerRuntimeModeResolution(
   runtimeMode: RuntimeMode,
   supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined,
 ): RuntimeModeResolution {
