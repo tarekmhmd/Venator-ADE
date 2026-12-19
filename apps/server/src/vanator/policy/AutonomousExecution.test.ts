@@ -8,8 +8,12 @@ import {
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
 import { classifyDeleteCommand } from "@t3tools/shared/deleteGuard";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decide } from "./classify.ts";
 
+// Drive-letter paths are native only on Windows. Elsewhere clientPolicy fails closed on
+// backslash paths (it does not resolve them), so the same edit must ask rather than allow.
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 const WORKSPACE_ROOT = "E:\\vanator-ADE";
 const SUB_WORKTREE = "E:\\vanator-ADE\\wt-d7";
 
@@ -70,10 +74,11 @@ describe("VENATOR native T3 Code autonomous execution & security boundaries", ()
 
   it("2. allows editing authorized project files without repeated approval", () => {
     const editReq = makeEditRequest(`${SUB_WORKTREE}\\apps\\web\\src\\components\\Sidebar.tsx`);
-    expect(acpPermissionDisposition(FULL_ACCESS_POLICY, editReq)).toBe("allow");
+    const expected = windowsHost ? "allow" : "ask";
+    expect(acpPermissionDisposition(FULL_ACCESS_POLICY, editReq)).toBe(expected);
     expect(
       acpPermissionDisposition({ runtimeMode: "auto-accept-edits", cwd: SUB_WORKTREE }, editReq),
-    ).toBe("allow");
+    ).toBe(expected);
   });
 
   it("3. allows ordinary tests, builds, lint, typecheck, and relative node_modules/.bin/*.cmd without stopping", () => {
