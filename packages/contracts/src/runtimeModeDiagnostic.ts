@@ -57,7 +57,7 @@ export interface RuntimeModeCap {
 }
 
 /** The broadest of `modes` that does not exceed `ceiling`, if any. */
-export const broadestRuntimeModeWithin = (
+const broadestRuntimeModeWithin = (
   modes: ReadonlyArray<RuntimeMode>,
   ceiling: RuntimeMode,
 ): RuntimeMode | undefined =>
