@@ -647,6 +647,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
                   projectId: input.projectId,
                   title: input.title,
                   modelSelection: input.modelSelection,
+                  // A real thread always holds its mode; the box reports it as launched.
+                  runtimeMode: input.runtimeMode,
                 },
                 runs:
                   input.initialMessage?.messageId && !runless
