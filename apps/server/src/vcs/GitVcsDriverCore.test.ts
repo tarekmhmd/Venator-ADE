@@ -182,7 +182,9 @@ it.effect("runs background Git in its own lane so user commands never queue behi
     }).pipe(Effect.forkChild);
 
     yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    // Wait for each spawn rather than snapshotting the queue: the forked fibers may not have run yet.
+    const started: string[] = [];
+    for (let index = 0; index < 6; index++) started.push(yield* Queue.take(starts));
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
