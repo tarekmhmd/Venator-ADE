@@ -844,6 +844,10 @@ describe("checkpoint ref cleanup", () => {
   );
 });
 
+// Windows reports native paths (backslashes) while fixtures are built with forward slashes.
+const samePath = (reported: string, expected: string) =>
+  reported.replace(/\\/g, "/") === expected.replace(/\\/g, "/");
+
 it.live.each(["repository", "uppercase", "bare"] as const)(
   "keeps a worktree holding an ignored nested %s",
   (kind) =>
@@ -867,7 +871,7 @@ it.live.each(["repository", "uppercase", "bare"] as const)(
         yield* fs.writeFileString(`${nested}/uncommitted.txt`, "irreplaceable work\n");
         expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
         const report = yield* service.runNow;
-        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+        expect(report.entries.find((entry) => samePath(entry.path, worktree))).toMatchObject({
           outcome: "kept",
           reason: "Contains a nested Git repository",
         });
@@ -1417,7 +1421,7 @@ it.live("removes clean submodules recursively, including deinitialized repositor
       const admin = (yield* command(worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
       const report = yield* service.runNow;
       expect(editedDuringClean).toBe(false);
-      expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+      expect(report.entries.find((entry) => samePath(entry.path, worktree))).toMatchObject({
         outcome: "removed",
       });
       expect(report.counts).toEqual({ removed: 1, kept: 0, failed: 0 });
@@ -1435,14 +1439,14 @@ it.live("keeps nested submodule files protected by the current keep rule", () =>
       setPolicy("tracked-changes");
       yield* fs.writeFileString(`${child}/tracked.txt`, "local edit\n");
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept" });
       expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("local edit\n");
       yield* fs.writeFileString(`${child}/tracked.txt`, "original\n");
       setPolicy("any-local-files");
       yield* fs.writeFileString(`${child}/.env`, "local secret\n");
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept" });
       expect(yield* fs.readFileString(`${child}/.env`)).toBe("local secret\n");
 
@@ -1451,7 +1455,7 @@ it.live("keeps nested submodule files protected by the current keep rule", () =>
       yield* fs.writeFileString(`${child}/.env`, "secret after deinit\n");
       const report = yield* service.runNow;
       expect({
-        outcome: report.entries.find((entry) => entry.path === worktree)?.outcome,
+        outcome: report.entries.find((entry) => samePath(entry.path, worktree))?.outcome,
         contents: (yield* fs.exists(`${child}/.env`))
           ? yield* fs.readFileString(`${child}/.env`)
           : null,
@@ -1462,7 +1466,7 @@ it.live("keeps nested submodule files protected by the current keep rule", () =>
       yield* fs.writeFileString(`${child}/notes.txt`, "notes after deinit\n");
       const untrackedReport = yield* service.runNow;
       expect({
-        outcome: untrackedReport.entries.find((entry) => entry.path === worktree)?.outcome,
+        outcome: untrackedReport.entries.find((entry) => samePath(entry.path, worktree))?.outcome,
         contents: (yield* fs.exists(`${child}/notes.txt`))
           ? yield* fs.readFileString(`${child}/notes.txt`)
           : null,
@@ -1482,19 +1486,19 @@ it.live("keeps unpushed submodule history after checkout and deinitialization", 
       const local = (yield* command(child, ["rev-parse", "HEAD"])).stdout.trim();
       yield* recordSubmodules();
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("remote-tracking") });
       expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("unpublished work\n");
 
       yield* command(child, ["checkout", "main"]);
       yield* recordSubmodules();
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("remote-tracking") });
       const childGit = (yield* command(child, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
       yield* command(submodule, ["submodule", "deinit", "child"]);
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("remote-tracking") });
       expect(
         (yield* command(worktree, [
@@ -1510,7 +1514,7 @@ it.live("keeps unpushed submodule history after checkout and deinitialization", 
       ).toBe("unpublished work\n");
       yield* command(worktree, ["--git-dir", childGit, "branch", "-D", "local-only"]);
       expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        (yield* service.runNow).entries.find((entry) => samePath(entry.path, worktree)),
       ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("remote-tracking") });
       expect(
         (yield* command(worktree, ["--git-dir", childGit, "show", `${local}:tracked.txt`])).stdout,
