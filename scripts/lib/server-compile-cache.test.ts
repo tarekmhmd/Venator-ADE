@@ -58,6 +58,9 @@ it.each([
     NodeFS.mkdirSync(NodePath.dirname(helper), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dist, "binCli-fixture.mjs"), "export const answer = 42;");
     NodeFS.writeFileSync(NodePath.join(dist, "server-fixture.mjs"), "export const answer = 43;");
+    // The packaged executable exists on disk; the hook reopens it after generating the cache.
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, layout.executable)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, layout.executable), "");
     NodeFS.writeFileSync(
       helper,
       `module.exports = require(${JSON.stringify(NodeURL.fileURLToPath(new URL("./server-compile-cache.ts", import.meta.url)))});`,
