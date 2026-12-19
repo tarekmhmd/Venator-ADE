@@ -41,7 +41,12 @@ describe("resolveThreadReferenceCopyTarget", () => {
   });
 
   it("copies a thread chip that pastes back as the same thread on its machine", () => {
-    const target = resolveThreadReferenceCopyTarget({ ...thread, linkedPullRequestUrl: null });
+    // Links use the hosted app only when one is configured; this build configures it.
+    const target = resolveThreadReferenceCopyTarget({
+      ...thread,
+      linkedPullRequestUrl: null,
+      hostedAppUrl: "https://app.t3.codes",
+    });
 
     expect(target).toMatchObject({
       kind: "thread",
