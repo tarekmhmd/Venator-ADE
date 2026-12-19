@@ -191,18 +191,6 @@ export function defaultBoardViewState(view: BoardViewMode = "kanban"): BoardView
   };
 }
 
-export function isFilterActive(filter: BoardFilterState): boolean {
-  return (
-    filter.query.trim().length > 0 ||
-    filter.priorities.length > 0 ||
-    filter.labels.length > 0 ||
-    filter.assignees.length > 0 ||
-    filter.columnIds.length > 0 ||
-    filter.readiness !== "all" ||
-    !filter.showSubtasks
-  );
-}
-
 export function countActiveFilters(filter: BoardFilterState): number {
   let count = 0;
   if (filter.query.trim().length > 0) count += 1;
@@ -282,7 +270,7 @@ export function prefsToViewState(
   };
 }
 
-export function compareOrderStrings(a: string, b: string): number {
+function compareOrderStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
@@ -292,7 +280,7 @@ export function sortColumnsByOrder(
   return [...columns].sort((a, b) => compareOrderStrings(a.order, b.order));
 }
 
-export function sortTasksByOrder(tasks: ReadonlyArray<BoardTask>): ReadonlyArray<BoardTask> {
+function sortTasksByOrder(tasks: ReadonlyArray<BoardTask>): ReadonlyArray<BoardTask> {
   return [...tasks].sort((a, b) => compareOrderStrings(a.order, b.order));
 }
 
@@ -832,7 +820,7 @@ export function writeStoredBoardViewState(boardId: string, state: BoardViewState
   } catch {}
 }
 
-export const ACTIVE_EXECUTION_STATES: ReadonlySet<ExecutionState> = new Set([
+const ACTIVE_EXECUTION_STATES: ReadonlySet<ExecutionState> = new Set([
   "queued",
   "running",
   "waiting-approval",
