@@ -757,6 +757,22 @@ jobs:
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
 
+      # ServerBrowser tests launch the pinned headless Chromium shell; without it they fail with
+      # "Executable doesn't exist" on every platform.
+      - name: Install Chromium for server browser integration tests
+        working-directory: apps/server
+        run: node node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        if: runner.os == 'Linux'
+        working-directory: apps/server
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
       - name: Typecheck server
         working-directory: apps/server
         run: npx -y pnpm@12.26.0 exec effect-tsgo tsrs --noEmit
