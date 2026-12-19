@@ -74,11 +74,11 @@ describe("VENATOR native T3 Code autonomous execution & security boundaries", ()
 
   it("2. allows editing authorized project files without repeated approval", () => {
     const editReq = makeEditRequest(`${SUB_WORKTREE}\\apps\\web\\src\\components\\Sidebar.tsx`);
-    const expected = windowsHost ? "allow" : "ask";
-    expect(acpPermissionDisposition(FULL_ACCESS_POLICY, editReq)).toBe(expected);
+    // Full access does not gate on path form, so it allows everywhere.
+    expect(acpPermissionDisposition(FULL_ACCESS_POLICY, editReq)).toBe("allow");
     expect(
       acpPermissionDisposition({ runtimeMode: "auto-accept-edits", cwd: SUB_WORKTREE }, editReq),
-    ).toBe(expected);
+    ).toBe(windowsHost ? "allow" : "ask");
   });
 
   it("3. allows ordinary tests, builds, lint, typecheck, and relative node_modules/.bin/*.cmd without stopping", () => {
