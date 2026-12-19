@@ -487,6 +487,7 @@ function ProjectSessionsSection({
     setError(null);
     if (allowDuplicateCopy) setDuplicateCopyPrompt(null);
 
+    // Written without `finally`: the React Compiler cannot optimize that control flow.
     let result: Awaited<ReturnType<typeof importSessions>>;
     try {
       result = await importSessions({
@@ -499,10 +500,13 @@ function ProjectSessionsSection({
           ...(allowDuplicateCopy ? { allowDuplicateCopy: true } : {}),
         },
       });
-    } finally {
+    } catch (error) {
       setBusy(null);
       onBusyChange(false);
+      throw error;
     }
+    setBusy(null);
+    onBusyChange(false);
 
     if (result._tag !== "Success") {
       setError(
