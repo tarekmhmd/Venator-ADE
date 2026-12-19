@@ -62,10 +62,12 @@ export function ProviderAccountSection(props: {
     key: K,
     value: ProviderInstanceConfig[K] | undefined,
   ) => {
-    const { [key]: _omit, ...rest } = instance;
-    return props.onUpdate(
-      (value === undefined ? rest : { ...rest, [key]: value }) as ProviderInstanceConfig,
-    );
+    // Copies the instance without the key, then sets it back when a value is given. A computed
+    // key in a destructuring pattern is not supported by the React Compiler.
+    const next: Record<string, unknown> = { ...instance };
+    delete next[key];
+    if (value !== undefined) next[key] = value;
+    return props.onUpdate(next as ProviderInstanceConfig);
   };
 
   const updateSpending = async (authorize: boolean) => {
