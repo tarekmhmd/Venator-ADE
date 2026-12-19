@@ -124,7 +124,7 @@ function toItemPreview(item: GithubProjectItem, statusFieldId: string | null) {
   };
 }
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const boardService = yield* BoardService.BoardService;
   const syncRepo = yield* BoardSyncRepository.make;
   const drivers = yield* SourceControlBuiltInDrivers.SourceControlDrivers;
