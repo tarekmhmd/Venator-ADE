@@ -28,10 +28,10 @@ import {
   createGuardedEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
 
-export const isBoardVersionConflict = Schema.is(BoardVersionConflict);
-export const isBoardError = Schema.is(BoardError);
-export const isGithubProjectsRpcError = Schema.is(GithubProjectsRpcError);
-export const isGithubProjectsSyncRpcError = Schema.is(GithubProjectsSyncRpcError);
+const isBoardVersionConflict = Schema.is(BoardVersionConflict);
+const isBoardError = Schema.is(BoardError);
+const isGithubProjectsRpcError = Schema.is(GithubProjectsRpcError);
+const isGithubProjectsSyncRpcError = Schema.is(GithubProjectsSyncRpcError);
 
 export function extractBoardVersionConflict(
   cause: Cause.Cause<unknown>,
